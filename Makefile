@@ -91,7 +91,7 @@ PQCLEAN_SRCS := \
 	pqclean/crypto_sign/slh-dsa-areion-128f/clean/sign.c \
 	pqclean/crypto_sign/slh-dsa-areion-256f/clean/sign.c
 
-.PHONY: all test test-supercop test-pqclean bench cross-kat lint static-check test-sanitizers test-qemu clean
+.PHONY: all test test-supercop test-pqclean bench cross-kat lint static-check test-sanitizers test-qemu test-mingw clean
 
 all: libareion_pq.a libareion_pq.so areion_pq_test areion_pq_zeroize_test
 
@@ -224,6 +224,26 @@ test-qemu:
 	zig cc -target loongarch64-linux-musl -std=c99 $(WARN_FLAGS) $(SAN_INC) -Wno-option-ignored -O2 -static $(ALL_C_SRCS) areion_pq_test.c -o build/qemu/test_loongarch64 && qemu-loongarch64-static ./build/qemu/test_loongarch64
 	zig cc -target loongarch64-linux-musl -std=c99 $(WARN_FLAGS) $(SAN_INC) -Wno-option-ignored -O2 -static $(ALL_C_SRCS) areion_pq_zeroize_test.c -o build/qemu/zero_loongarch64 && qemu-loongarch64-static ./build/qemu/zero_loongarch64
 	@rm -rf build/qemu
+
+ALL_AMD64_ASM_SRCS := areion_pq_amd64.S $(addprefix $(AREION_C_DIR)/,areion_amd64.S areion_soem256_amd64.S areion_soem512_amd64.S areion_soem_aesni_amd64.S rijndael_amd64.S vistrutah_amd64.S asura_amd64.S)
+
+test-mingw:
+	@mkdir -p build/mingw
+	@if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then \
+		x86_64-w64-mingw32-gcc -std=c99 $(WARN_FLAGS) $(SAN_INC) -O3 $(ALL_C_SRCS) $(ALL_AMD64_ASM_SRCS) areion_pq_test.c -o build/mingw/areion_pq_test.exe; \
+		x86_64-w64-mingw32-gcc -std=c99 $(WARN_FLAGS) $(SAN_INC) -O3 $(ALL_C_SRCS) $(ALL_AMD64_ASM_SRCS) areion_pq_zeroize_test.c -o build/mingw/areion_pq_zeroize_test.exe; \
+	else \
+		zig cc -target x86_64-windows-gnu -std=c99 $(WARN_FLAGS) $(SAN_INC) -Wno-option-ignored -O3 $(ALL_C_SRCS) $(ALL_AMD64_ASM_SRCS) areion_pq_test.c -o build/mingw/areion_pq_test.exe; \
+		zig cc -target x86_64-windows-gnu -std=c99 $(WARN_FLAGS) $(SAN_INC) -Wno-option-ignored -O3 $(ALL_C_SRCS) $(ALL_AMD64_ASM_SRCS) areion_pq_zeroize_test.c -o build/mingw/areion_pq_zeroize_test.exe; \
+	fi
+	@if command -v wine64 >/dev/null 2>&1; then \
+		wine64 build/mingw/areion_pq_test.exe; \
+		wine64 build/mingw/areion_pq_zeroize_test.exe; \
+	elif command -v wine >/dev/null 2>&1; then \
+		wine build/mingw/areion_pq_test.exe; \
+		wine build/mingw/areion_pq_zeroize_test.exe; \
+	fi
+	@rm -f build/mingw/* && rmdir build/mingw build 2>/dev/null || true
 
 clean:
 	rm -f $(PQ_LIB_OBJS) areion_pq_test.o areion_pq_zeroize_test.o \

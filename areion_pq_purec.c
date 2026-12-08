@@ -808,6 +808,7 @@ static AREION_PQ_NOINLINE int pq_verify_witness256_purec_body(
 
 static const uint8_t pq_zero32[32] = {0};
 
+#if AREION_PQ_HAS_HW_WITNESS
 static inline void pq_wipe288(uint8_t w[288]) {
 #if defined(__GNUC__) || defined(__clang__)
     memset(&w[0], 0, 128U);
@@ -818,12 +819,14 @@ static inline void pq_wipe288(uint8_t w[288]) {
     areion_pq_secure_wipe(w, 288U);
 #endif
 }
+#endif
 
 static int pq_verify_witness256_internal(
     const uint8_t m[32], const uint8_t c[32],
     const uint8_t k1[32], const uint8_t k2[32],
     const uint8_t w[288], const uint8_t rc[10][16]) {
     int ok;
+#if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
         uint8_t c_exp[32];
         uint8_t w_exp[288];
@@ -835,6 +838,7 @@ static int pq_verify_witness256_internal(
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
+#endif
     ok = pq_verify_witness256_purec_body(m, c, k1, k2, w, rc);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
@@ -862,6 +866,7 @@ static AREION_PQ_NOINLINE void pq_extract_witness_em2_256_purec_body(
 
 void areion_pq_extract_witness_em2_256(
     uint8_t c[32], uint8_t w[576], const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32]) {
+#if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
         uint8_t u_p1[32], k12[32];
         pq_xor32(k12, k1, k2);
@@ -872,6 +877,7 @@ void areion_pq_extract_witness_em2_256(
         areion_pq_clobber_scratch_gprs();
         return;
     }
+#endif
     pq_extract_witness_em2_256_purec_body(c, w, m, k1, k2);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
@@ -916,6 +922,7 @@ static AREION_PQ_NOINLINE int pq_verify_witness_em2_256_purec_body(
 int areion_pq_verify_witness_em2_256(
     const uint8_t m[32], const uint8_t c[32], const uint8_t k1[32], const uint8_t k2[32], const uint8_t w[576]) {
     int ok;
+#if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
         uint8_t u_p1[32], c_exp[32], k12[32];
         uint8_t w1_exp[288], w2_exp[288];
@@ -936,6 +943,7 @@ int areion_pq_verify_witness_em2_256(
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
+#endif
     ok = pq_verify_witness_em2_256_purec_body(m, c, k1, k2, w);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
@@ -3058,18 +3066,16 @@ static void pq_faest_expand_leaf(
     uint32_t t, uint32_t j, const uint8_t *s_leaf,
     uint8_t *row_out, uint8_t *com_out) {
     uint8_t k_leaf[64];
-    uint8_t keys4[4][64];
     uint8_t buf[24 * 32];
-    uint8_t in4[4][32], out4[4][32], in32[32], out32[32];
     uint32_t total_bytes = (com_out != NULL) ? (l_ext + lambda) : l_ext;
     uint32_t num_blks = (total_bytes + 31U) / 32U;
     uint32_t blk = 0U;
-    uint32_t lane;
 
     pq_pad32(&k_leaf[0], s_leaf, (size_t)lambda);
     memcpy(&k_leaf[32], salt, 32U);
 
     if (row_out == NULL) {
+        uint8_t in32[32], out32[32];
         blk = l_ext / 32U;
         for (; blk < num_blks; blk++) {
             areion_pq_store_le64(&in32[0], (uint64_t)t);
@@ -3080,6 +3086,9 @@ static void pq_faest_expand_leaf(
             memcpy(&buf[32U * (size_t)blk], out32, 32U);
         }
     } else {
+        uint8_t keys4[4][64];
+        uint8_t in4[4][32], out4[4][32];
+        uint32_t lane;
         for (lane = 0U; lane < 4U; lane++) {
             memcpy(keys4[lane], k_leaf, 64U);
         }

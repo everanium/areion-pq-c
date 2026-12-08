@@ -325,30 +325,123 @@ extern void areion_pq_dump_simd_regs(uint64_t *dst, int has_avx512) AREION_PQ_IN
 extern void areion_pq_dirty_simd_reg_for_test(uint64_t masked) AREION_PQ_INTERNAL;
 
 static inline void areion_pq_clobber_scratch_gprs(void) {
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__AVX512F__)
-    if (areion_pq_active_tier() == AREION_PQ_TIER_AVX512) {
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
+    if (areion_pq_tier_supported(AREION_PQ_TIER_AVX512)) {
         __asm__ __volatile__(
-            "vpxord %%xmm16, %%xmm16, %%xmm16\n\t"
-            "vpxord %%xmm17, %%xmm17, %%xmm17\n\t"
-            "vpxord %%xmm18, %%xmm18, %%xmm18\n\t"
-            "vpxord %%xmm19, %%xmm19, %%xmm19\n\t"
-            "vpxord %%xmm20, %%xmm20, %%xmm20\n\t"
-            "vpxord %%xmm21, %%xmm21, %%xmm21\n\t"
-            "vpxord %%xmm22, %%xmm22, %%xmm22\n\t"
-            "vpxord %%xmm23, %%xmm23, %%xmm23\n\t"
-            "vpxord %%xmm24, %%xmm24, %%xmm24\n\t"
-            "vpxord %%xmm25, %%xmm25, %%xmm25\n\t"
-            "vpxord %%xmm26, %%xmm26, %%xmm26\n\t"
-            "vpxord %%xmm27, %%xmm27, %%xmm27\n\t"
-            "vpxord %%xmm28, %%xmm28, %%xmm28\n\t"
-            "vpxord %%xmm29, %%xmm29, %%xmm29\n\t"
-            "vpxord %%xmm30, %%xmm30, %%xmm30\n\t"
-            "vpxord %%xmm31, %%xmm31, %%xmm31\n\t"
-            "vzeroupper"
-            : : : "memory");
+            "vpxor %%xmm0, %%xmm0, %%xmm0\n\t"
+            "vpxor %%xmm1, %%xmm1, %%xmm1\n\t"
+            "vpxor %%xmm2, %%xmm2, %%xmm2\n\t"
+            "vpxor %%xmm3, %%xmm3, %%xmm3\n\t"
+            "vpxor %%xmm4, %%xmm4, %%xmm4\n\t"
+            "vpxor %%xmm5, %%xmm5, %%xmm5\n\t"
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+            "vpxor %%xmm6, %%xmm6, %%xmm6\n\t"
+            "vpxor %%xmm7, %%xmm7, %%xmm7\n\t"
+            "vpxor %%xmm8, %%xmm8, %%xmm8\n\t"
+            "vpxor %%xmm9, %%xmm9, %%xmm9\n\t"
+            "vpxor %%xmm10, %%xmm10, %%xmm10\n\t"
+            "vpxor %%xmm11, %%xmm11, %%xmm11\n\t"
+            "vpxor %%xmm12, %%xmm12, %%xmm12\n\t"
+            "vpxor %%xmm13, %%xmm13, %%xmm13\n\t"
+            "vpxor %%xmm14, %%xmm14, %%xmm14\n\t"
+            "vpxor %%xmm15, %%xmm15, %%xmm15\n\t"
+#endif
+            "vpxord %%zmm16, %%zmm16, %%zmm16\n\t"
+            "vpxord %%zmm17, %%zmm17, %%zmm17\n\t"
+            "vpxord %%zmm18, %%zmm18, %%zmm18\n\t"
+            "vpxord %%zmm19, %%zmm19, %%zmm19\n\t"
+            "vpxord %%zmm20, %%zmm20, %%zmm20\n\t"
+            "vpxord %%zmm21, %%zmm21, %%zmm21\n\t"
+            "vpxord %%zmm22, %%zmm22, %%zmm22\n\t"
+            "vpxord %%zmm23, %%zmm23, %%zmm23\n\t"
+            "vpxord %%zmm24, %%zmm24, %%zmm24\n\t"
+            "vpxord %%zmm25, %%zmm25, %%zmm25\n\t"
+            "vpxord %%zmm26, %%zmm26, %%zmm26\n\t"
+            "vpxord %%zmm27, %%zmm27, %%zmm27\n\t"
+            "vpxord %%zmm28, %%zmm28, %%zmm28\n\t"
+            "vpxord %%zmm29, %%zmm29, %%zmm29\n\t"
+            "vpxord %%zmm30, %%zmm30, %%zmm30\n\t"
+            "vpxord %%zmm31, %%zmm31, %%zmm31\n\t"
+            "kxorw %%k1, %%k1, %%k1\n\t"
+            "kxorw %%k2, %%k2, %%k2\n\t"
+            "kxorw %%k3, %%k3, %%k3\n\t"
+            "kxorw %%k4, %%k4, %%k4\n\t"
+            "kxorw %%k5, %%k5, %%k5\n\t"
+            "kxorw %%k6, %%k6, %%k6\n\t"
+            "kxorw %%k7, %%k7, %%k7\n\t"
+            "vzeroupper\n\t"
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+            "xorl %%esi, %%esi\n\t"
+            "xorl %%edi, %%edi\n\t"
+#endif
+            "xorl %%eax, %%eax\n\t"
+            "xorl %%ecx, %%ecx\n\t"
+            "xorl %%edx, %%edx\n\t"
+            "xorl %%r8d, %%r8d\n\t"
+            "xorl %%r9d, %%r9d\n\t"
+            "xorl %%r10d, %%r10d\n\t"
+            "xorl %%r11d, %%r11d"
+            :
+            :
+            : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+              "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+              "rsi", "rdi",
+              "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+              "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+#endif
+#if defined(__AVX512F__)
+              "xmm16", "xmm17", "xmm18", "xmm19", "xmm20", "xmm21", "xmm22", "xmm23",
+              "xmm24", "xmm25", "xmm26", "xmm27", "xmm28", "xmm29", "xmm30", "xmm31",
+              "k1", "k2", "k3", "k4", "k5", "k6", "k7",
+#endif
+              "cc", "memory");
+        return;
     }
-#elif (defined(__GNUC__) || defined(__clang__)) && defined(__AVX__)
-    __asm__ __volatile__("vzeroupper" : : : "memory");
+    if (areion_pq_tier_supported(AREION_PQ_TIER_VEX)) {
+        __asm__ __volatile__(
+            "vpxor %%xmm0, %%xmm0, %%xmm0\n\t"
+            "vpxor %%xmm1, %%xmm1, %%xmm1\n\t"
+            "vpxor %%xmm2, %%xmm2, %%xmm2\n\t"
+            "vpxor %%xmm3, %%xmm3, %%xmm3\n\t"
+            "vpxor %%xmm4, %%xmm4, %%xmm4\n\t"
+            "vpxor %%xmm5, %%xmm5, %%xmm5\n\t"
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+            "vpxor %%xmm6, %%xmm6, %%xmm6\n\t"
+            "vpxor %%xmm7, %%xmm7, %%xmm7\n\t"
+            "vpxor %%xmm8, %%xmm8, %%xmm8\n\t"
+            "vpxor %%xmm9, %%xmm9, %%xmm9\n\t"
+            "vpxor %%xmm10, %%xmm10, %%xmm10\n\t"
+            "vpxor %%xmm11, %%xmm11, %%xmm11\n\t"
+            "vpxor %%xmm12, %%xmm12, %%xmm12\n\t"
+            "vpxor %%xmm13, %%xmm13, %%xmm13\n\t"
+            "vpxor %%xmm14, %%xmm14, %%xmm14\n\t"
+            "vpxor %%xmm15, %%xmm15, %%xmm15\n\t"
+#endif
+            "vzeroupper\n\t"
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+            "xorl %%esi, %%esi\n\t"
+            "xorl %%edi, %%edi\n\t"
+#endif
+            "xorl %%eax, %%eax\n\t"
+            "xorl %%ecx, %%ecx\n\t"
+            "xorl %%edx, %%edx\n\t"
+            "xorl %%r8d, %%r8d\n\t"
+            "xorl %%r9d, %%r9d\n\t"
+            "xorl %%r10d, %%r10d\n\t"
+            "xorl %%r11d, %%r11d"
+            :
+            :
+            : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+              "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+              "rsi", "rdi",
+              "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+              "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+#endif
+              "cc", "memory");
+        return;
+    }
 #endif
     areion_pq_clobber_scratch_gprs_asm();
 }
@@ -391,14 +484,15 @@ AREION_PQ_INTERNAL void areion_pq_wots_chain256x4_purec(
  * Dispatched Hardware/Software Hooks (areion_pq_{amd64,arm64,other}.c)
  * ========================================================================= */
 
-static inline int areion_pq_has_hw_extract_witness256(void) {
 #if !defined(AREION_PQ_FORCE_PORTABLE) && !defined(AREION_FORCE_PORTABLE) && \
     (defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64))
+#define AREION_PQ_HAS_HW_WITNESS 1
+static inline int areion_pq_has_hw_extract_witness256(void) {
     return (areion_pq_active_tier() != AREION_PQ_TIER_PUREC) ? 1 : 0;
-#else
-    return 0;
-#endif
 }
+#else
+#define AREION_PQ_HAS_HW_WITNESS 0
+#endif
 
 AREION_PQ_INTERNAL void areion_pq_dispatch_extract_witness256(
     uint8_t c[32], uint8_t w[288],

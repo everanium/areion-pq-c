@@ -340,11 +340,13 @@ def audit_objdump() -> None:
     x86_sysv_count = 0
     x86_win64_count = 0
     arm_fn_count = 0
+    msvc_coff_ok = False
     mach = platform.machine().lower()
     x86_cc = "gcc" if mach in ("x86_64", "amd64") else shutil.which("x86_64-linux-gnu-gcc")
     x86_objdump = "objdump" if mach in ("x86_64", "amd64") else shutil.which("x86_64-linux-gnu-objdump")
     arm_cc = "gcc" if mach in ("aarch64", "arm64") else shutil.which("aarch64-linux-gnu-gcc")
     arm_objdump = "objdump" if mach in ("aarch64", "arm64") else shutil.which("aarch64-linux-gnu-objdump")
+    llvm_ml = shutil.which("llvm-ml")
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
         if x86_cc and x86_objdump:
@@ -398,6 +400,19 @@ def audit_objdump() -> None:
                         f"{src} (_WIN64):{fn} does not end with ret: {insns[-1]}"
                     )
 
+        if llvm_ml:
+            msvc_obj = tmp / "areion_pq_amd64.obj"
+            subprocess.run(
+                [llvm_ml, "-m64", "/c", "/Fo", str(msvc_obj), str(C_DIR / "msvc" / "areion_pq_amd64.asm")],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            relocs = subprocess.check_output(["objdump", "-r", str(msvc_obj)], text=True)
+            assert "IMAGE_REL_AMD64_ADDR32" not in relocs, (
+                f"areion_pq_amd64.obj contains non-RIP-relative ADDR32 relocation:\n{relocs}"
+            )
+            msvc_coff_ok = msvc_obj.exists() and msvc_obj.stat().st_size > 0
+
         if arm_cc and arm_objdump:
             obj_arm = tmp / "areion_pq_arm64.o"
             subprocess.run(
@@ -423,9 +438,10 @@ def audit_objdump() -> None:
                 )
                 assert insns[-1].endswith("ret"), f"areion_pq_arm64.o:{fn} does not end with ret: {insns[-1]}"
 
+    coff_msg = ", plus llvm-ml Win64 COFF assembly OK" if msvc_coff_ok else ""
     print(
         f"OK [objdump -d]: Verified {x86_sysv_count} SysV x86_64, {x86_win64_count} _WIN64 x86_64, "
-        f"and {arm_fn_count} aarch64 compiled object functions. Zero secret stack spills."
+        f"and {arm_fn_count} aarch64 compiled object functions{coff_msg}. Zero secret stack spills."
     )
 
 

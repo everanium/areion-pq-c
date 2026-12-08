@@ -108,12 +108,8 @@ static uint32_t compute_x86_pq_feature_mask(void) {
     cpuid_count(7U, 0U, &eax, &ebx, &ecx, &edx);
     bool avx2 = (ebx & (1U << 5U)) != 0U;
     bool vaes = (ecx & (1U << 9U)) != 0U;
-    bool vpclmul256 = (ecx & (1U << 10U)) != 0U;
     if (avx2 && vaes) {
         mask |= (1U << 4U);
-    }
-    if (avx2 && vpclmul256) {
-        mask |= (1U << 3U);
     }
 
     bool os_avx512 = (xcr0 & 0xE6ULL) == 0xE6ULL;
