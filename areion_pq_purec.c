@@ -3238,7 +3238,9 @@ static inline void pq_xor16_masked(uint8_t dst[16], const uint8_t src[16], uint8
 static void pq_qs_add_const_byte(
     pq_qs_byte_wire_t *out, const pq_qs_byte_wire_t *w,
     uint8_t c, int is_verifier, const uint8_t delta[16]) {
-    *out = *w;
+    if (out != w) {
+        memcpy(out, w, sizeof(*out));
+    }
     if (!is_verifier) {
         out->val ^= c;
     } else {
@@ -4007,34 +4009,28 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_impl(
     const uint8_t *opt_rand,
     uint8_t *arena) {
     uint8_t k32[32], p_seed[32], c_pub[32], pk_bytes[64], t_pub[32], m_pub[32];
-    uint8_t w_full[608], k2[32], c_unused[32];
+    uint8_t w_full[608], k2[32];
     uint8_t opt_local[32];
     uint8_t root_buf[32 + 32 * 32], salt[32];
     uint8_t u0[640], h_trees[32][32];
     uint8_t row_j[640], ut[640], d_ext[640], chi[32];
     uint8_t zero_delta[32], qs_u[32], w_poly[32], delta_in[96], delta[32];
     uint8_t path_node[32], c0[32], c1[32];
-    pq_iov_t seed_iov[3], fs_iov[6];
+    pq_iov_t seed_iov[4], fs_iov[6];
     size_t nodes_bytes = (size_t)1024U * (size_t)p->lambda;
     uint8_t *cur_nodes = &arena[0];
     uint8_t *q_rows_base = &arena[nodes_bytes];
+    size_t sk_prefix_len = 2U * (size_t)p->k_bytes;
     size_t pk_len, off, com_off, end_off;
     uint32_t bit_off, t, lvl, rev, j, b, i;
 
+    (void)sk_len;
     if (p->k_bytes == 16U) {
         pq_pad32(k32, &sk[0], 16U);
         pq_pad32(p_seed, &sk[16], 16U);
-        memcpy(c_pub, &sk[32], 32U);
-        memcpy(&pk_bytes[0], &sk[16], 16U);
-        memcpy(&pk_bytes[16], &sk[32], 32U);
-        pk_len = 48U;
     } else {
         memcpy(k32, &sk[0], 32U);
         memcpy(p_seed, &sk[32], 32U);
-        memcpy(c_pub, &sk[64], 32U);
-        memcpy(&pk_bytes[0], &sk[32], 32U);
-        memcpy(&pk_bytes[32], &sk[64], 32U);
-        pk_len = 64U;
     }
 
     pq_faest_derive_tm(t_pub, m_pub, p_seed);
@@ -4042,24 +4038,29 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_impl(
     memcpy(&w_full[0], &sk[0], (size_t)p->k_bytes);
     if (!p->is_em2) {
         pq_mul_ortho256_body(k2, t_pub, k32);
-        areion_pq_extract_witness256(c_unused, &w_full[p->k_bytes], m_pub, k32, k2);
+        areion_pq_extract_witness256(c_pub, &w_full[p->k_bytes], m_pub, k32, k2);
     } else {
         pq_ortho_sigma256_body(k2, k32);
-        areion_pq_extract_witness_em2_256(c_unused, &w_full[p->k_bytes], m_pub, k32, k2);
+        areion_pq_extract_witness_em2_256(c_pub, &w_full[p->k_bytes], m_pub, k32, k2);
     }
+    pk_len = (size_t)p->k_bytes + 32U;
+    memcpy(&pk_bytes[0], &sk[p->k_bytes], (size_t)p->k_bytes);
+    memcpy(&pk_bytes[p->k_bytes], c_pub, 32U);
 
     memset(opt_local, 0, sizeof(opt_local));
     if (opt_rand != NULL) {
         memcpy(opt_local, opt_rand, (size_t)p->lambda);
     }
     seed_iov[0].ptr = sk;
-    seed_iov[0].len = sk_len;
-    seed_iov[1].ptr = opt_local;
-    seed_iov[1].len = (size_t)p->lambda;
-    seed_iov[2].ptr = msg;
-    seed_iov[2].len = msg_len;
+    seed_iov[0].len = sk_prefix_len;
+    seed_iov[1].ptr = c_pub;
+    seed_iov[1].len = 32U;
+    seed_iov[2].ptr = opt_local;
+    seed_iov[2].len = (size_t)p->lambda;
+    seed_iov[3].ptr = msg;
+    seed_iov[3].len = msg_len;
     pq_kdf_expand_iov(
-        seed_iov, 3U,
+        seed_iov, 4U,
         (const uint8_t *)"FAEST-AREION-ROOT", 17U,
         root_buf, 32U + (size_t)p->tau * (size_t)p->lambda);
 
@@ -4262,7 +4263,6 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_impl(
     areion_pq_secure_wipe(t_pub, sizeof(t_pub));
     areion_pq_secure_wipe(m_pub, sizeof(m_pub));
     areion_pq_secure_wipe(k2, sizeof(k2));
-    areion_pq_secure_wipe(c_unused, sizeof(c_unused));
     areion_pq_secure_wipe(w_full, sizeof(w_full));
     areion_pq_secure_wipe(opt_local, sizeof(opt_local));
     areion_pq_secure_wipe(root_buf, sizeof(root_buf));

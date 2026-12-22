@@ -1927,6 +1927,196 @@ static void test_timecop_constant_time(void) {
     vg_make_mem_defined(siv_tag, sizeof(siv_tag));
 }
 
+static void corrupt_sk_cpub_tail(uint8_t *dst, const uint8_t *src, size_t prefix_len, int mode) {
+    size_t i;
+    memcpy(dst, src, prefix_len + 32U);
+    if (mode == 0) {
+        dst[prefix_len] ^= 0x01U;
+    } else if (mode == 1) {
+        dst[prefix_len + 31U] ^= 0x80U;
+    } else if (mode == 2) {
+        memset(&dst[prefix_len], 0x00, 32U);
+    } else if (mode == 3) {
+        memset(&dst[prefix_len], 0xFF, 32U);
+    } else {
+        for (i = 0U; i < 32U; i++) {
+            dst[prefix_len + i] = (uint8_t)(src[prefix_len + i] ^ (uint8_t)(0x5AU + 7U * i));
+        }
+    }
+}
+
+static void test_faest_corrupted_sk_cpub_immunity(int run_slow_s_variants) {
+    uint8_t seed32[32], seed64[64], msg[37];
+    uint8_t opts16[3][16], opts32[3][32];
+    uint8_t pk48[48], bad_pk48[48], sk64[64], bad_sk64[64];
+    uint8_t pk64[64], bad_pk64[64], sk96[96], bad_sk96[96];
+    static uint8_t ref_det[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    static uint8_t ref_hedged[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    static uint8_t mut_sig[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    static uint8_t sm_mut[AREION_PQ_FAEST128F_SIG_SIZE + 64U];
+    unsigned long long smlen = 0ULL;
+    size_t pq_siglen = 0U;
+    int max_modes = run_slow_s_variants ? 5 : 1;
+    int max_queries = run_slow_s_variants ? 3 : 1;
+    int mode, q;
+
+    fill_pattern(seed32, sizeof(seed32), 0xC1U);
+    fill_pattern(seed64, sizeof(seed64), 0xC2U);
+    fill_pattern(msg, sizeof(msg), 0xC3U);
+    for (q = 0; q < 3; q++) {
+        fill_pattern(opts16[q], 16U, (uint8_t)(0xD0U + 17U * (unsigned)q));
+        fill_pattern(opts32[q], 32U, (uint8_t)(0xE0U + 19U * (unsigned)q));
+    }
+
+    /* 1. FAEST-128f (+ PQClean + SUPERCOP + TIMECOP tail taint isolation) */
+    areion_pq_faest_keygen128f(pk48, sk64, seed32);
+    areion_pq_faest_sign128f(ref_det, sk64, msg, sizeof(msg), NULL);
+    check_true("FAEST-128f ref verify",
+               areion_pq_faest_verify128f(pk48, msg, sizeof(msg), ref_det) == 1);
+    for (mode = 0; mode < max_modes; mode++) {
+        corrupt_sk_cpub_tail(bad_sk64, sk64, 32U, mode);
+        areion_pq_faest_sign128f(mut_sig, bad_sk64, msg, sizeof(msg), NULL);
+        check_bytes_eq("FAEST-128f corrupted sk tail det invariant",
+                       mut_sig, ref_det, AREION_PQ_FAEST128F_SIG_SIZE);
+        if (mode == 0) {
+            memcpy(&bad_pk48[0], &pk48[0], 16U);
+            memcpy(&bad_pk48[16], &bad_sk64[32], 32U);
+            check_true("FAEST-128f corrupted sk tail reject bad pk",
+                       areion_pq_faest_verify128f(bad_pk48, msg, sizeof(msg), mut_sig) == 0);
+
+            g_failures += PQCLEAN_FAESTAREION128F_CLEAN_crypto_sign_signature(
+                mut_sig, &pq_siglen, msg, sizeof(msg), bad_sk64);
+            check_true("PQClean FAEST-128f corrupted sk tail verify",
+                       PQCLEAN_FAESTAREION128F_CLEAN_crypto_sign_verify(
+                           mut_sig, pq_siglen, msg, sizeof(msg), pk48) == 0);
+
+            g_failures += supercop_faest128f_sign(sm_mut, &smlen, msg, sizeof(msg), bad_sk64);
+            check_true("SUPERCOP FAEST-128f corrupted sk tail verify",
+                       areion_pq_faest_verify128f(pk48, msg, sizeof(msg), sm_mut) == 1);
+        }
+    }
+    for (q = 0; q < max_queries; q++) {
+        areion_pq_faest_sign128f(ref_hedged, sk64, msg, sizeof(msg), opts16[q]);
+        corrupt_sk_cpub_tail(bad_sk64, sk64, 32U, q + 2);
+        areion_pq_faest_sign128f(mut_sig, bad_sk64, msg, sizeof(msg), opts16[q]);
+        check_bytes_eq("FAEST-128f corrupted sk tail multi-query hedged invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST128F_SIG_SIZE);
+    }
+    memcpy(bad_sk64, sk64, sizeof(sk64));
+    vg_make_mem_undefined(&bad_sk64[32], 32U);
+    areion_pq_faest_sign128f(mut_sig, bad_sk64, msg, sizeof(msg), NULL);
+    check_bytes_eq("FAEST-128f Valgrind undefined sk[32..63] isolation",
+                   mut_sig, ref_det, AREION_PQ_FAEST128F_SIG_SIZE);
+    vg_make_mem_defined(&bad_sk64[32], 32U);
+
+    /* 2. FAEST-256f (+ PQClean + TIMECOP tail taint isolation) */
+    areion_pq_faest_keygen256f(pk64, sk96, seed64);
+    areion_pq_faest_sign256f(ref_det, sk96, msg, sizeof(msg), NULL);
+    check_true("FAEST-256f ref verify",
+               areion_pq_faest_verify256f(pk64, msg, sizeof(msg), ref_det) == 1);
+    for (mode = 0; mode < max_modes; mode++) {
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, mode);
+        areion_pq_faest_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), NULL);
+        check_bytes_eq("FAEST-256f corrupted sk tail det invariant",
+                       mut_sig, ref_det, AREION_PQ_FAEST256F_SIG_SIZE);
+        if (mode == 0) {
+            memcpy(&bad_pk64[0], &pk64[0], 32U);
+            memcpy(&bad_pk64[32], &bad_sk96[64], 32U);
+            check_true("FAEST-256f corrupted sk tail reject bad pk",
+                       areion_pq_faest_verify256f(bad_pk64, msg, sizeof(msg), mut_sig) == 0);
+
+            g_failures += PQCLEAN_FAESTAREION256F_CLEAN_crypto_sign_signature(
+                mut_sig, &pq_siglen, msg, sizeof(msg), bad_sk96);
+            check_true("PQClean FAEST-256f corrupted sk tail verify",
+                       PQCLEAN_FAESTAREION256F_CLEAN_crypto_sign_verify(
+                           mut_sig, pq_siglen, msg, sizeof(msg), pk64) == 0);
+        }
+    }
+    for (q = 0; q < max_queries; q++) {
+        areion_pq_faest_sign256f(ref_hedged, sk96, msg, sizeof(msg), opts32[q]);
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, q + 2);
+        areion_pq_faest_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), opts32[q]);
+        check_bytes_eq("FAEST-256f corrupted sk tail multi-query hedged invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST256F_SIG_SIZE);
+    }
+    if (run_slow_s_variants) {
+        memcpy(bad_sk96, sk96, sizeof(sk96));
+        vg_make_mem_undefined(&bad_sk96[64], 32U);
+        areion_pq_faest_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), NULL);
+        check_bytes_eq("FAEST-256f Valgrind undefined sk[64..95] isolation",
+                       mut_sig, ref_det, AREION_PQ_FAEST256F_SIG_SIZE);
+        vg_make_mem_defined(&bad_sk96[64], 32U);
+    }
+
+    /* 3. FAEST-EM2-256f (+ TIMECOP tail taint isolation) */
+    areion_pq_faest_em2_keygen256f(pk64, sk96, seed64);
+    areion_pq_faest_em2_sign256f(ref_det, sk96, msg, sizeof(msg), NULL);
+    check_true("FAEST-EM2-256f ref verify",
+               areion_pq_faest_em2_verify256f(pk64, msg, sizeof(msg), ref_det) == 1);
+    for (mode = 0; mode < max_modes; mode++) {
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, mode);
+        areion_pq_faest_em2_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), NULL);
+        check_bytes_eq("FAEST-EM2-256f corrupted sk tail det invariant",
+                       mut_sig, ref_det, AREION_PQ_FAEST_EM2_256F_SIG_SIZE);
+        if (mode == 0) {
+            memcpy(&bad_pk64[0], &pk64[0], 32U);
+            memcpy(&bad_pk64[32], &bad_sk96[64], 32U);
+            check_true("FAEST-EM2-256f corrupted sk tail reject bad pk",
+                       areion_pq_faest_em2_verify256f(bad_pk64, msg, sizeof(msg), mut_sig) == 0);
+        }
+    }
+    for (q = 0; q < max_queries; q++) {
+        areion_pq_faest_em2_sign256f(ref_hedged, sk96, msg, sizeof(msg), opts32[q]);
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, q + 2);
+        areion_pq_faest_em2_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), opts32[q]);
+        check_bytes_eq("FAEST-EM2-256f corrupted sk tail multi-query hedged invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST_EM2_256F_SIG_SIZE);
+    }
+    if (run_slow_s_variants) {
+        memcpy(bad_sk96, sk96, sizeof(sk96));
+        vg_make_mem_undefined(&bad_sk96[64], 32U);
+        areion_pq_faest_em2_sign256f(mut_sig, bad_sk96, msg, sizeof(msg), NULL);
+        check_bytes_eq("FAEST-EM2-256f Valgrind undefined sk[64..95] isolation",
+                       mut_sig, ref_det, AREION_PQ_FAEST_EM2_256F_SIG_SIZE);
+        vg_make_mem_defined(&bad_sk96[64], 32U);
+    }
+
+    if (run_slow_s_variants) {
+        /* 4. FAEST-128s, FAEST-256s, FAEST-EM2-256s */
+        areion_pq_faest_keygen128s(pk48, sk64, seed32);
+        areion_pq_faest_sign128s(ref_hedged, sk64, msg, sizeof(msg), opts16[0]);
+        corrupt_sk_cpub_tail(bad_sk64, sk64, 32U, 4);
+        areion_pq_faest_sign128s(mut_sig, bad_sk64, msg, sizeof(msg), opts16[0]);
+        check_bytes_eq("FAEST-128s corrupted sk tail invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST128S_SIG_SIZE);
+        check_true("FAEST-128s corrupted sk tail verify true pk",
+                   areion_pq_faest_verify128s(pk48, msg, sizeof(msg), mut_sig) == 1);
+
+        areion_pq_faest_keygen256s(pk64, sk96, seed64);
+        areion_pq_faest_sign256s(ref_hedged, sk96, msg, sizeof(msg), opts32[0]);
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, 4);
+        areion_pq_faest_sign256s(mut_sig, bad_sk96, msg, sizeof(msg), opts32[0]);
+        check_bytes_eq("FAEST-256s corrupted sk tail invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST256S_SIG_SIZE);
+        check_true("FAEST-256s corrupted sk tail verify true pk",
+                   areion_pq_faest_verify256s(pk64, msg, sizeof(msg), mut_sig) == 1);
+
+        areion_pq_faest_em2_keygen256s(pk64, sk96, seed64);
+        areion_pq_faest_em2_sign256s(ref_hedged, sk96, msg, sizeof(msg), opts32[0]);
+        corrupt_sk_cpub_tail(bad_sk96, sk96, 64U, 4);
+        areion_pq_faest_em2_sign256s(mut_sig, bad_sk96, msg, sizeof(msg), opts32[0]);
+        check_bytes_eq("FAEST-EM2-256s corrupted sk tail invariant",
+                       mut_sig, ref_hedged, AREION_PQ_FAEST_EM2_256S_SIG_SIZE);
+        check_true("FAEST-EM2-256s corrupted sk tail verify true pk",
+                   areion_pq_faest_em2_verify256s(pk64, msg, sizeof(msg), mut_sig) == 1);
+    }
+
+    areion_pq_zeroize(sk64, sizeof(sk64));
+    areion_pq_zeroize(bad_sk64, sizeof(bad_sk64));
+    areion_pq_zeroize(sk96, sizeof(sk96));
+    areion_pq_zeroize(bad_sk96, sizeof(bad_sk96));
+}
+
 static uint64_t dudect_ticks(void) {
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     uint32_t lo = 0U, hi = 0U;
@@ -2297,6 +2487,7 @@ int main(int argc, char **argv) {
             test_kdf_siv_and_hpke();
             test_cryptographic_invariants();
             test_signatures_and_wrappers(run_slow);
+            test_faest_corrupted_sk_cpub_immunity(run_slow);
             test_win64_callee_saved_abi();
             test_unaligned_and_overlap();
             test_timecop_constant_time();

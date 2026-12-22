@@ -1221,6 +1221,8 @@ static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS])
 #endif
         written = capture_areion_pq_frame_and_reg_residue(cb_deep_faest128f, ctx, res);
         assert_no_leak(tiers[t], "faest_sign128f_regs", written, res, &t_faest128);
+        written = capture_areion_pq_frame_and_reg_residue(cb_deep_faest_em2_256f, ctx, res);
+        assert_no_leak(tiers[t], "faest_em2_sign256f_regs", written, res, &t_faest_em2);
         written = capture_areion_pq_frame_and_reg_residue(cb_deep_slhdsa128f, ctx, res);
         assert_no_leak(tiers[t], "slhdsa_sign128f_regs", written, res, &t_slh128);
     }
