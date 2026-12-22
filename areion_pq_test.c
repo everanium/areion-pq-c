@@ -680,6 +680,241 @@ static void test_kdf_siv_and_hpke(void) {
     }
 }
 
+static int is_nonzero_buf(const uint8_t *buf, size_t n) {
+    size_t i;
+    uint8_t acc = 0U;
+    for (i = 0U; i < n; i++) {
+        acc |= buf[i];
+    }
+    return acc != 0U;
+}
+
+static void xor_bufs4(uint8_t *dst, const uint8_t *a, const uint8_t *b, const uint8_t *c, const uint8_t *d, size_t n) {
+    size_t i;
+    for (i = 0U; i < n; i++) {
+        dst[i] = (uint8_t)((uint32_t)a[i] ^ (uint32_t)b[i] ^ (uint32_t)c[i] ^ (uint32_t)d[i]);
+    }
+}
+
+static void test_cryptographic_invariants(void) {
+    uint8_t siv_key[128], nonce[32], shared[32];
+    static const uint8_t hpke_info[] = "areion-pq-hpke-invariant-info";
+    uint8_t b0[64], b1[64], b2[64], b3[64];
+    uint8_t orig2[128], swap2[128], orig4[256], swap4[256];
+    uint8_t ct[520], dec[520], tag1[32], tag2[32], ct2[520];
+    size_t i;
+    unsigned int c_val;
+
+    fill_pattern(siv_key, sizeof(siv_key), 0x31U);
+    fill_pattern(nonce, sizeof(nonce), 0x51U);
+    fill_pattern(shared, sizeof(shared), 0x71U);
+    fill_pattern(b0, sizeof(b0), 0x11U);
+    fill_pattern(b1, sizeof(b1), 0x23U);
+    fill_pattern(b2, sizeof(b2), 0x47U);
+    fill_pattern(b3, sizeof(b3), 0x89U);
+
+    memcpy(&orig2[0], b0, 64U);
+    memcpy(&orig2[64], b1, 64U);
+
+    /* 1. 2-block AD & PT chunk-swap non-collision for c in {0, 1} */
+    for (c_val = 0U; c_val <= 1U; c_val++) {
+        memcpy(&swap2[0], b1, 64U);
+        memcpy(&swap2[64], b0, 64U);
+        swap2[0] ^= (uint8_t)c_val;
+        swap2[64] ^= (uint8_t)c_val;
+
+        areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, orig2, 128U, b2, 64U);
+        areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, swap2, 128U, b2, 64U);
+        check_true("TEM2-SIV 2-block AD swap distinct tag", memcmp(tag1, tag2, 32U) != 0);
+        check_true("TEM2-SIV rejects swapped AD",
+                   areion_pq_tem2_siv_decrypt(dec, siv_key, nonce, swap2, 128U, ct, 64U, tag1) == 0);
+
+        areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, b2, 64U, orig2, 128U);
+        areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, b2, 64U, swap2, 128U);
+        check_true("TEM2-SIV 2-block PT swap distinct tag", memcmp(tag1, tag2, 32U) != 0);
+
+        areion_pq_hpke_seal_det(ct, tag1, shared, hpke_info, sizeof(hpke_info) - 1U, 7ULL, orig2, 128U, b2, 64U);
+        check_true("HPKEOpenDet rejects swapped AD",
+                   areion_pq_hpke_open_det(dec, shared, hpke_info, sizeof(hpke_info) - 1U, 7ULL, swap2, 128U, ct, 64U, tag1) == 0);
+    }
+
+    /* 4-block cyclic swap non-collision */
+    memcpy(&orig4[0], b0, 64U);
+    memcpy(&orig4[64], b1, 64U);
+    memcpy(&orig4[128], b2, 64U);
+    memcpy(&orig4[192], b3, 64U);
+    memcpy(&swap4[0], b1, 64U);
+    memcpy(&swap4[64], b2, 64U);
+    memcpy(&swap4[128], b3, 64U);
+    memcpy(&swap4[192], b0, 64U);
+    areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, orig4, 256U, orig4, 256U);
+    check_true("TEM2-SIV rejects 4-block swapped AD",
+               areion_pq_tem2_siv_decrypt(dec, siv_key, nonce, swap4, 256U, ct, 256U, tag1) == 0);
+    areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, orig4, 256U, swap4, 256U);
+    check_true("TEM2-SIV 4-block PT swap distinct tag", memcmp(tag1, tag2, 32U) != 0);
+
+    /* 2. Self-cancellation resistance: A || (A ^ c) vs C || (C ^ c) */
+    for (c_val = 0U; c_val < 4U; c_val++) {
+        uint8_t pair_a[128], pair_c[128];
+        memcpy(&pair_a[0], b0, 64U);
+        memcpy(&pair_a[64], b0, 64U);
+        pair_a[64] ^= (uint8_t)c_val;
+        memcpy(&pair_c[0], b2, 64U);
+        memcpy(&pair_c[64], b2, 64U);
+        pair_c[64] ^= (uint8_t)c_val;
+
+        areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, pair_a, 128U, NULL, 0U);
+        areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, pair_c, 128U, NULL, 0U);
+        check_true("TEM2-SIV AD self-cancellation resistance", memcmp(tag1, tag2, 32U) != 0);
+
+        areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, NULL, 0U, pair_a, 128U);
+        areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, NULL, 0U, pair_c, 128U);
+        check_true("TEM2-SIV PT self-cancellation resistance", memcmp(tag1, tag2, 32U) != 0);
+    }
+
+    /* 3. Trailing-zero-extension & 0..520 B sweep */
+    {
+        static const size_t zlens[] = { 0U, 1U, 63U, 64U, 65U, 255U, 256U };
+        uint8_t zbuf[300];
+        memset(zbuf, 0, sizeof(zbuf));
+        for (i = 0U; i < sizeof(zlens) / sizeof(zlens[0]); i++) {
+            size_t l = zlens[i];
+            areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, zbuf, l, b0, 32U);
+            areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, zbuf, l + 1U, b0, 32U);
+            check_true("TEM2-SIV AD trailing-zero distinct tag", memcmp(tag1, tag2, 32U) != 0);
+
+            areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, b0, 32U, zbuf, l);
+            areion_pq_tem2_siv_encrypt(ct2, tag2, siv_key, nonce, b0, 32U, zbuf, l + 1U);
+            check_true("TEM2-SIV PT trailing-zero distinct tag", memcmp(tag1, tag2, 32U) != 0);
+        }
+    }
+    {
+        uint8_t sweep_ad[520], sweep_pt[520];
+        size_t len;
+        fill_pattern(sweep_ad, sizeof(sweep_ad), 0x41U);
+        fill_pattern(sweep_pt, sizeof(sweep_pt), 0x67U);
+        for (len = 0U; len <= 520U; len += 13U) {
+            areion_pq_tem2_siv_encrypt(ct, tag1, siv_key, nonce, sweep_ad, 520U - len, sweep_pt, len);
+            if (areion_pq_tem2_siv_decrypt(dec, siv_key, nonce, sweep_ad, 520U - len, ct, len, tag1) != 1 ||
+                (len > 0U && memcmp(dec, sweep_pt, len) != 0)) {
+                (void)fprintf(stderr, "FAIL: TEM2-SIV length sweep failed at len=%u\n", (unsigned)len);
+                g_failures++;
+                break;
+            }
+        }
+    }
+
+    /* 4. First-order 4-point non-affinity: f(a) ^ f(b) ^ f(c) ^ f(a ^ b ^ c) != 0 */
+    {
+        uint8_t in_a[128], in_b[128], in_c[128], in_d[128];
+        uint8_t o_a[128], o_b[128], o_c[128], o_d[128], quad[128];
+        uint8_t t_a[32], t_b[32], t_c[32], t_d[32];
+        uint8_t pk_seed[16], k64[64], adrs[32];
+        uint8_t adrs4_a[4][32], adrs4_b[4][32], adrs4_c[4][32], adrs4_d[4][32];
+        uint8_t prf4_a[4][32], prf4_b[4][32], prf4_c[4][32], prf4_d[4][32];
+
+        fill_pattern(in_a, sizeof(in_a), 0x15U);
+        fill_pattern(in_b, sizeof(in_b), 0x5AU);
+        fill_pattern(in_c, sizeof(in_c), 0xA3U);
+        for (i = 0U; i < sizeof(in_d); i++) {
+            in_d[i] = (uint8_t)((uint32_t)in_a[i] ^ (uint32_t)in_b[i] ^ (uint32_t)in_c[i]);
+        }
+        fill_pattern(pk_seed, sizeof(pk_seed), 0x33U);
+        fill_pattern(k64, sizeof(k64), 0x77U);
+        fill_pattern(adrs, sizeof(adrs), 0x99U);
+
+        areion_pq_kdf_expand(o_a, 64U, k64, 32U, in_a, 64U);
+        areion_pq_kdf_expand(o_b, 64U, k64, 32U, in_b, 64U);
+        areion_pq_kdf_expand(o_c, 64U, k64, 32U, in_c, 64U);
+        areion_pq_kdf_expand(o_d, 64U, k64, 32U, in_d, 64U);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 64U);
+        check_true("KDFExpand non-affine", is_nonzero_buf(quad, 64U));
+
+        areion_pq_tem2_siv_encrypt(o_a, t_a, siv_key, nonce, b0, 32U, in_a, 128U);
+        areion_pq_tem2_siv_encrypt(o_b, t_b, siv_key, nonce, b0, 32U, in_b, 128U);
+        areion_pq_tem2_siv_encrypt(o_c, t_c, siv_key, nonce, b0, 32U, in_c, 128U);
+        areion_pq_tem2_siv_encrypt(o_d, t_d, siv_key, nonce, b0, 32U, in_d, 128U);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 128U);
+        check_true("TEM2SIV CT non-affine", is_nonzero_buf(quad, 128U));
+        xor_bufs4(quad, t_a, t_b, t_c, t_d, 32U);
+        check_true("TEM2SIV Tag non-affine", is_nonzero_buf(quad, 32U));
+
+        areion_pq_slh_prf128(o_a, k64, in_a);
+        areion_pq_slh_prf128(o_b, k64, in_b);
+        areion_pq_slh_prf128(o_c, k64, in_c);
+        areion_pq_slh_prf128(o_d, k64, in_d);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 16U);
+        check_true("SLHPRF128 non-affine", is_nonzero_buf(quad, 16U));
+
+        areion_pq_slh_prf256(o_a, k64, in_a);
+        areion_pq_slh_prf256(o_b, k64, in_b);
+        areion_pq_slh_prf256(o_c, k64, in_c);
+        areion_pq_slh_prf256(o_d, k64, in_d);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 32U);
+        check_true("SLHPRF256 non-affine", is_nonzero_buf(quad, 32U));
+
+        memcpy(&adrs4_a[0][0], in_a, 128U);
+        memcpy(&adrs4_b[0][0], in_b, 128U);
+        memcpy(&adrs4_c[0][0], in_c, 128U);
+        memcpy(&adrs4_d[0][0], in_d, 128U);
+        areion_pq_slh_prf256x4(prf4_a, k64, adrs4_a);
+        areion_pq_slh_prf256x4(prf4_b, k64, adrs4_b);
+        areion_pq_slh_prf256x4(prf4_c, k64, adrs4_c);
+        areion_pq_slh_prf256x4(prf4_d, k64, adrs4_d);
+        xor_bufs4(quad, &prf4_a[0][0], &prf4_b[0][0], &prf4_c[0][0], &prf4_d[0][0], 128U);
+        check_true("SLHPRF256x4 non-affine", is_nonzero_buf(quad, 128U));
+
+        areion_pq_slh_f128(o_a, pk_seed, k64, adrs, in_a);
+        areion_pq_slh_f128(o_b, pk_seed, k64, adrs, in_b);
+        areion_pq_slh_f128(o_c, pk_seed, k64, adrs, in_c);
+        areion_pq_slh_f128(o_d, pk_seed, k64, adrs, in_d);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 16U);
+        check_true("SLHF128 non-affine", is_nonzero_buf(quad, 16U));
+
+        areion_pq_slh_f256(o_a, k64, adrs, in_a);
+        areion_pq_slh_f256(o_b, k64, adrs, in_b);
+        areion_pq_slh_f256(o_c, k64, adrs, in_c);
+        areion_pq_slh_f256(o_d, k64, adrs, in_d);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 32U);
+        check_true("SLHF256 non-affine", is_nonzero_buf(quad, 32U));
+
+        areion_pq_slh_f_tem256(o_a, k64, adrs, in_a);
+        areion_pq_slh_f_tem256(o_b, k64, adrs, in_b);
+        areion_pq_slh_f_tem256(o_c, k64, adrs, in_c);
+        areion_pq_slh_f_tem256(o_d, k64, adrs, in_d);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 32U);
+        check_true("SLHFTEM256 non-affine", is_nonzero_buf(quad, 32U));
+
+        areion_pq_slh_h128(o_a, pk_seed, k64, adrs, &in_a[0], &in_a[16]);
+        areion_pq_slh_h128(o_b, pk_seed, k64, adrs, &in_b[0], &in_b[16]);
+        areion_pq_slh_h128(o_c, pk_seed, k64, adrs, &in_c[0], &in_c[16]);
+        areion_pq_slh_h128(o_d, pk_seed, k64, adrs, &in_d[0], &in_d[16]);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 16U);
+        check_true("SLHH128 non-affine", is_nonzero_buf(quad, 16U));
+
+        areion_pq_slh_h256(o_a, k64, adrs, &in_a[0], &in_a[32]);
+        areion_pq_slh_h256(o_b, k64, adrs, &in_b[0], &in_b[32]);
+        areion_pq_slh_h256(o_c, k64, adrs, &in_c[0], &in_c[32]);
+        areion_pq_slh_h256(o_d, k64, adrs, &in_d[0], &in_d[32]);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 32U);
+        check_true("SLHH256 non-affine", is_nonzero_buf(quad, 32U));
+
+        areion_pq_slh_tl128(o_a, k64, adrs, in_a, 4U);
+        areion_pq_slh_tl128(o_b, k64, adrs, in_b, 4U);
+        areion_pq_slh_tl128(o_c, k64, adrs, in_c, 4U);
+        areion_pq_slh_tl128(o_d, k64, adrs, in_d, 4U);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 16U);
+        check_true("SLHTl128 non-affine", is_nonzero_buf(quad, 16U));
+
+        areion_pq_slh_tl256(o_a, k64, adrs, in_a, 4U);
+        areion_pq_slh_tl256(o_b, k64, adrs, in_b, 4U);
+        areion_pq_slh_tl256(o_c, k64, adrs, in_c, 4U);
+        areion_pq_slh_tl256(o_d, k64, adrs, in_d, 4U);
+        xor_bufs4(quad, o_a, o_b, o_c, o_d, 32U);
+        check_true("SLHTl256 non-affine", is_nonzero_buf(quad, 32U));
+    }
+}
+
 /* =========================================================================
  * 4. FAEST-Areion & SLH-DSA-Areion Sign/Verify + Negative Tamper + Wrappers
  * ========================================================================= */
@@ -1338,6 +1573,18 @@ static void *pq_mt_worker_fn(void *arg) {
             ctx->thread_errors++;
             break;
         }
+        if (iter == 0U) {
+            uint8_t f_pk[AREION_PQ_FAEST128_PK_SIZE];
+            uint8_t f_sk[AREION_PQ_FAEST128_SK_SIZE];
+            uint8_t f_sig[AREION_PQ_FAEST128F_SIG_SIZE];
+            areion_pq_faest_keygen128f(f_pk, f_sk, ctx->k1);
+            areion_pq_faest_sign128f(f_sig, f_sk, ctx->m, 32U, ctx->k2);
+            if (areion_pq_faest_verify128f(f_pk, ctx->m, 32U, f_sig) != 1) {
+                ctx->thread_errors++;
+                break;
+            }
+            areion_pq_zeroize(f_sk, sizeof(f_sk));
+        }
     }
     return NULL;
 }
@@ -1557,7 +1804,7 @@ static void test_unaligned_and_overlap(void) {
 }
 
 static void vg_make_mem_undefined(const void *p, size_t n) {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+#if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !__has_feature(memory_sanitizer) && !__has_feature(address_sanitizer) && \
     !__has_feature(thread_sanitizer) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     volatile unsigned long args[6];
@@ -1568,6 +1815,7 @@ static void vg_make_mem_undefined(const void *p, size_t n) {
     args[3] = 0UL;
     args[4] = 0UL;
     args[5] = 0UL;
+#if defined(__x86_64__)
     __asm__ __volatile__(
         "rolq $3,  %%rdi ; rolq $13, %%rdi\n\t"
         "rolq $61, %%rdi ; rolq $51, %%rdi\n\t"
@@ -1576,6 +1824,19 @@ static void vg_make_mem_undefined(const void *p, size_t n) {
         : "a"(&args[0]), "0"(0UL)
         : "cc", "memory"
     );
+#else
+    __asm__ __volatile__(
+        "mov x3, %1\n\t"
+        "mov x4, %2\n\t"
+        "ror x12, x12, #3  ; ror x12, x12, #13\n\t"
+        "ror x12, x12, #51 ; ror x12, x12, #61\n\t"
+        "orr x10, x10, x10\n\t"
+        "mov %0, x3"
+        : "=r"(vg_res)
+        : "r"(0UL), "r"(&args[0])
+        : "cc", "memory", "x3", "x4"
+    );
+#endif
     (void)vg_res;
 #else
     (void)p;
@@ -1584,7 +1845,7 @@ static void vg_make_mem_undefined(const void *p, size_t n) {
 }
 
 static void vg_make_mem_defined(const void *p, size_t n) {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && \
+#if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !__has_feature(memory_sanitizer) && !__has_feature(address_sanitizer) && \
     !__has_feature(thread_sanitizer) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     volatile unsigned long args[6];
@@ -1595,6 +1856,7 @@ static void vg_make_mem_defined(const void *p, size_t n) {
     args[3] = 0UL;
     args[4] = 0UL;
     args[5] = 0UL;
+#if defined(__x86_64__)
     __asm__ __volatile__(
         "rolq $3,  %%rdi ; rolq $13, %%rdi\n\t"
         "rolq $61, %%rdi ; rolq $51, %%rdi\n\t"
@@ -1603,6 +1865,19 @@ static void vg_make_mem_defined(const void *p, size_t n) {
         : "a"(&args[0]), "0"(0UL)
         : "cc", "memory"
     );
+#else
+    __asm__ __volatile__(
+        "mov x3, %1\n\t"
+        "mov x4, %2\n\t"
+        "ror x12, x12, #3  ; ror x12, x12, #13\n\t"
+        "ror x12, x12, #51 ; ror x12, x12, #61\n\t"
+        "orr x10, x10, x10\n\t"
+        "mov %0, x3"
+        : "=r"(vg_res)
+        : "r"(0UL), "r"(&args[0])
+        : "cc", "memory", "x3", "x4"
+    );
+#endif
     (void)vg_res;
 #else
     (void)p;
@@ -2020,6 +2295,7 @@ int main(int argc, char **argv) {
             test_finite_fields_and_witnesses();
             test_slh_tweakable_hashes();
             test_kdf_siv_and_hpke();
+            test_cryptographic_invariants();
             test_signatures_and_wrappers(run_slow);
             test_win64_callee_saved_abi();
             test_unaligned_and_overlap();

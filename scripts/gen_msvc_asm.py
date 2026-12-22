@@ -269,9 +269,23 @@ def translate_arm64_s_to_armasm(s_filename: str, msvc_filename: str, check_only:
             f"{fname} PROC",
             "    hint #34 ; bti c",
         ])
+        cond_stack: list[bool] = []
         for raw in body.splitlines():
             s = raw.strip()
-            if not s or s.startswith("#"):
+            if not s:
+                continue
+            if s.startswith("#if"):
+                cond_stack.append("!defined(_WIN32)" not in s)
+                continue
+            if s == "#else":
+                if cond_stack:
+                    cond_stack[-1] = not cond_stack[-1]
+                continue
+            if s.startswith("#endif"):
+                if cond_stack:
+                    cond_stack.pop()
+                continue
+            if s.startswith("#") or (cond_stack and not all(cond_stack)):
                 continue
             if s.endswith(":"):
                 lbl = s[:-1].strip()

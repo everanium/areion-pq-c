@@ -26,17 +26,26 @@
 #define AREION_PQ_MSAN_UNPOISON(p, n) ((void)(p), (void)(n))
 #endif
 
+#if defined(AREION_PQ_TIMECOP)
+#include <valgrind/memcheck.h>
+#define AREION_PQ_TIMECOP_UNPOISON(p, n) ((void)VALGRIND_MAKE_MEM_DEFINED((p), (n)))
+#else
+#define AREION_PQ_TIMECOP_UNPOISON(p, n) ((void)(p), (void)(n))
+#endif
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #ifndef InterlockedCompareExchange
 #define InterlockedCompareExchange _InterlockedCompareExchange
 #endif
 #define AREION_PQ_ALIGN64 __declspec(align(64))
+#define AREION_PQ_AINLINE __forceinline
 #define AREION_PQ_NOINLINE __declspec(noinline)
 #define AREION_PQ_NO_STACK_PROTECTOR __declspec(safebuffers)
 #define AREION_PQ_INTERNAL
 #elif defined(__clang__)
 #define AREION_PQ_ALIGN64 __attribute__((aligned(64)))
+#define AREION_PQ_AINLINE inline __attribute__((always_inline))
 #if __has_attribute(noipa)
 #define AREION_PQ_NOINLINE __attribute__((noinline, noipa))
 #else
@@ -54,11 +63,17 @@
 #endif
 #elif defined(__GNUC__)
 #define AREION_PQ_ALIGN64 __attribute__((aligned(64)))
+#define AREION_PQ_AINLINE inline __attribute__((always_inline))
 #if __GNUC__ >= 8
 #define AREION_PQ_NOINLINE __attribute__((noinline, noipa))
-#define AREION_PQ_NO_STACK_PROTECTOR __attribute__((no_stack_protector))
 #else
 #define AREION_PQ_NOINLINE __attribute__((noinline, noclone))
+#endif
+#if __has_attribute(no_stack_protector) || (__GNUC__ >= 11)
+#define AREION_PQ_NO_STACK_PROTECTOR __attribute__((no_stack_protector))
+#elif __GNUC__ >= 8
+#define AREION_PQ_NO_STACK_PROTECTOR __attribute__((optimize("no-stack-protector")))
+#else
 #define AREION_PQ_NO_STACK_PROTECTOR
 #endif
 #if defined(__ELF__)
@@ -68,6 +83,7 @@
 #endif
 #else
 #define AREION_PQ_ALIGN64
+#define AREION_PQ_AINLINE inline
 #define AREION_PQ_NOINLINE
 #define AREION_PQ_NO_STACK_PROTECTOR
 #define AREION_PQ_INTERNAL
@@ -262,16 +278,22 @@ extern volatile long areion_pq_g_active_tier;
 extern volatile long areion_pq_g_has_pclmul;
 extern volatile long areion_pq_g_has_vpclmul;
 extern volatile long areion_pq_g_has_pmull;
+extern volatile long areion_pq_g_has_vex;
+extern volatile long areion_pq_g_has_avx512;
 #elif defined(__GNUC__) || defined(__clang__)
 extern int areion_pq_g_active_tier AREION_PQ_INTERNAL;
 extern int areion_pq_g_has_pclmul AREION_PQ_INTERNAL;
 extern int areion_pq_g_has_vpclmul AREION_PQ_INTERNAL;
 extern int areion_pq_g_has_pmull AREION_PQ_INTERNAL;
+extern int areion_pq_g_has_vex AREION_PQ_INTERNAL;
+extern int areion_pq_g_has_avx512 AREION_PQ_INTERNAL;
 #else
 extern volatile int areion_pq_g_active_tier;
 extern volatile int areion_pq_g_has_pclmul;
 extern volatile int areion_pq_g_has_vpclmul;
 extern volatile int areion_pq_g_has_pmull;
+extern volatile int areion_pq_g_has_vex;
+extern volatile int areion_pq_g_has_avx512;
 #endif
 
 static inline areion_pq_tier_t areion_pq_active_tier(void) {
@@ -314,6 +336,26 @@ static inline bool areion_pq_has_pmull(void) {
 #endif
 }
 
+static AREION_PQ_AINLINE bool areion_pq_has_vex(void) {
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange((volatile long *)&areion_pq_g_has_vex, 0, 0) != 0;
+#elif defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&areion_pq_g_has_vex, __ATOMIC_ACQUIRE) != 0;
+#else
+    return areion_pq_tier_supported(AREION_PQ_TIER_VEX);
+#endif
+}
+
+static AREION_PQ_AINLINE bool areion_pq_has_avx512(void) {
+#if defined(_MSC_VER)
+    return InterlockedCompareExchange((volatile long *)&areion_pq_g_has_avx512, 0, 0) != 0;
+#elif defined(__GNUC__) || defined(__clang__)
+    return __atomic_load_n(&areion_pq_g_has_avx512, __ATOMIC_ACQUIRE) != 0;
+#else
+    return areion_pq_tier_supported(AREION_PQ_TIER_AVX512);
+#endif
+}
+
 /* =========================================================================
  * Scratch Register & Zeroization Helpers
  * ========================================================================= */
@@ -324,9 +366,9 @@ extern void areion_pq_clobber_scratch_gprs_asm(void) AREION_PQ_INTERNAL;
 extern void areion_pq_dump_simd_regs(uint64_t *dst, int has_avx512) AREION_PQ_INTERNAL;
 extern void areion_pq_dirty_simd_reg_for_test(uint64_t masked) AREION_PQ_INTERNAL;
 
-static inline void areion_pq_clobber_scratch_gprs(void) {
+static AREION_PQ_AINLINE void areion_pq_clobber_scratch_gprs(void) {
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
-    if (areion_pq_tier_supported(AREION_PQ_TIER_AVX512)) {
+    if (areion_pq_has_avx512()) {
         __asm__ __volatile__(
             "vpxor %%xmm0, %%xmm0, %%xmm0\n\t"
             "vpxor %%xmm1, %%xmm1, %%xmm1\n\t"
@@ -398,7 +440,7 @@ static inline void areion_pq_clobber_scratch_gprs(void) {
               "cc", "memory");
         return;
     }
-    if (areion_pq_tier_supported(AREION_PQ_TIER_VEX)) {
+    if (areion_pq_has_vex()) {
         __asm__ __volatile__(
             "vpxor %%xmm0, %%xmm0, %%xmm0\n\t"
             "vpxor %%xmm1, %%xmm1, %%xmm1\n\t"
@@ -442,8 +484,116 @@ static inline void areion_pq_clobber_scratch_gprs(void) {
               "cc", "memory");
         return;
     }
+    __asm__ __volatile__(
+        "pxor %%xmm0, %%xmm0\n\t"
+        "pxor %%xmm1, %%xmm1\n\t"
+        "pxor %%xmm2, %%xmm2\n\t"
+        "pxor %%xmm3, %%xmm3\n\t"
+        "pxor %%xmm4, %%xmm4\n\t"
+        "pxor %%xmm5, %%xmm5\n\t"
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+        "pxor %%xmm6, %%xmm6\n\t"
+        "pxor %%xmm7, %%xmm7\n\t"
+        "pxor %%xmm8, %%xmm8\n\t"
+        "pxor %%xmm9, %%xmm9\n\t"
+        "pxor %%xmm10, %%xmm10\n\t"
+        "pxor %%xmm11, %%xmm11\n\t"
+        "pxor %%xmm12, %%xmm12\n\t"
+        "pxor %%xmm13, %%xmm13\n\t"
+        "pxor %%xmm14, %%xmm14\n\t"
+        "pxor %%xmm15, %%xmm15\n\t"
+        "xorl %%esi, %%esi\n\t"
+        "xorl %%edi, %%edi\n\t"
 #endif
+        "xorl %%eax, %%eax\n\t"
+        "xorl %%ecx, %%ecx\n\t"
+        "xorl %%edx, %%edx\n\t"
+        "xorl %%r8d, %%r8d\n\t"
+        "xorl %%r9d, %%r9d\n\t"
+        "xorl %%r10d, %%r10d\n\t"
+        "xorl %%r11d, %%r11d"
+        :
+        :
+        : "rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+          "rsi", "rdi",
+          "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
+          "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+#endif
+          "cc", "memory");
+#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__aarch64__) || defined(_M_ARM64))
+    __asm__ __volatile__(
+        "eor v0.16b, v0.16b, v0.16b\n\t"
+        "eor v1.16b, v1.16b, v1.16b\n\t"
+        "eor v2.16b, v2.16b, v2.16b\n\t"
+        "eor v3.16b, v3.16b, v3.16b\n\t"
+        "eor v4.16b, v4.16b, v4.16b\n\t"
+        "eor v5.16b, v5.16b, v5.16b\n\t"
+        "eor v6.16b, v6.16b, v6.16b\n\t"
+        "eor v7.16b, v7.16b, v7.16b\n\t"
+        "eor v16.16b, v16.16b, v16.16b\n\t"
+        "eor v17.16b, v17.16b, v17.16b\n\t"
+        "eor v18.16b, v18.16b, v18.16b\n\t"
+        "eor v19.16b, v19.16b, v19.16b\n\t"
+        "eor v20.16b, v20.16b, v20.16b\n\t"
+        "eor v21.16b, v21.16b, v21.16b\n\t"
+        "eor v22.16b, v22.16b, v22.16b\n\t"
+        "eor v23.16b, v23.16b, v23.16b\n\t"
+        "eor v24.16b, v24.16b, v24.16b\n\t"
+        "eor v25.16b, v25.16b, v25.16b\n\t"
+        "eor v26.16b, v26.16b, v26.16b\n\t"
+        "eor v27.16b, v27.16b, v27.16b\n\t"
+        "eor v28.16b, v28.16b, v28.16b\n\t"
+        "eor v29.16b, v29.16b, v29.16b\n\t"
+        "eor v30.16b, v30.16b, v30.16b\n\t"
+        "eor v31.16b, v31.16b, v31.16b\n\t"
+        "mov v8.d[1], xzr\n\t"
+        "mov v9.d[1], xzr\n\t"
+        "mov v10.d[1], xzr\n\t"
+        "mov v11.d[1], xzr\n\t"
+        "mov v12.d[1], xzr\n\t"
+        "mov v13.d[1], xzr\n\t"
+        "mov v14.d[1], xzr\n\t"
+        "mov v15.d[1], xzr\n\t"
+        "mov x0, xzr\n\t"
+        "mov x1, xzr\n\t"
+        "mov x2, xzr\n\t"
+        "mov x3, xzr\n\t"
+        "mov x4, xzr\n\t"
+        "mov x5, xzr\n\t"
+        "mov x6, xzr\n\t"
+        "mov x7, xzr\n\t"
+        "mov x8, xzr\n\t"
+        "mov x9, xzr\n\t"
+        "mov x10, xzr\n\t"
+        "mov x11, xzr\n\t"
+        "mov x12, xzr\n\t"
+        "mov x13, xzr\n\t"
+        "mov x14, xzr\n\t"
+        "mov x15, xzr\n\t"
+        "mov x16, xzr\n\t"
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+        "mov x17, xzr\n\t"
+        "mov x18, xzr"
+#else
+        "mov x17, xzr"
+#endif
+        :
+        :
+        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+          "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+          "x16", "x17",
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+          "x18",
+#endif
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "memory");
+#else
     areion_pq_clobber_scratch_gprs_asm();
+#endif
 }
 #else
 static inline void areion_pq_clobber_scratch_gprs(void) {

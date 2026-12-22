@@ -136,6 +136,16 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(areion_pq_static PRIVATE ${AREION_PQ_WARN_FLAGS})
     target_compile_options(areion_pq_shared PRIVATE ${AREION_PQ_WARN_FLAGS})
     target_link_options(areion_pq_shared PRIVATE -fvisibility=hidden ${AREION_PQ_CFI_FLAGS})
+    check_c_compiler_flag("-fno-stack-protector" AREION_PQ_HAS_NO_STACK_PROTECTOR)
+    if(AREION_PQ_HAS_NO_STACK_PROTECTOR)
+        set_source_files_properties(
+            cpu.c
+            areion_pq_purec.c
+            ${AREION_C_DIR}/cpu.c
+            ${AREION_C_DIR}/areion_purec.c
+            PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"
+        )
+    endif()
 endif()
 
 enable_testing()

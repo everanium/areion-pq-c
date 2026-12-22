@@ -15,6 +15,10 @@
 
 #include "areion_pq.h"
 #include "areion_pq_internal.h"
+#ifndef AREION_API
+#define AREION_API
+#endif
+#include "areion.h"
 
 #if defined(AREION_PQ_TIMECOP)
 #include <valgrind/memcheck.h>
@@ -31,7 +35,7 @@
 #define AREION_PQ_SIMD_WORDS        96U
 #define AREION_PQ_TOTAL_WORDS       (AREION_PQ_STACK_WORDS + AREION_PQ_SIMD_WORDS)
 #define AREION_PQ_RESIDUE_SENTINEL  0x5A5A5A5A5A5A5A5AULL
-#define AREION_PQ_MAX_TARGETS       256U
+#define AREION_PQ_MAX_TARGETS       512U
 
 #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
 #define AREION_PQ_SANITIZER_NO_STACK_PROBE 1
@@ -70,7 +74,7 @@ static AREION_PQ_NOINLINE uintptr_t seed_or_read_stack_window(
             window[i] = AREION_PQ_RESIDUE_SENTINEL;
         }
     } else {
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
         {
             /* Tell Valgrind Memcheck that the stack window being inspected is defined. */
             volatile unsigned long vg_args[6];
@@ -81,6 +85,7 @@ static AREION_PQ_NOINLINE uintptr_t seed_or_read_stack_window(
             vg_args[3] = 0UL;
             vg_args[4] = 0UL;
             vg_args[5] = 0UL;
+#if defined(__x86_64__)
             __asm__ __volatile__(
                 "rolq $3,  %%rdi ; rolq $13, %%rdi\n\t"
                 "rolq $61, %%rdi ; rolq $51, %%rdi\n\t"
@@ -88,6 +93,18 @@ static AREION_PQ_NOINLINE uintptr_t seed_or_read_stack_window(
                 : "=d"(vg_res)
                 : "a"(&vg_args[0]), "0"(0UL)
                 : "cc", "memory");
+#else
+            __asm__ __volatile__(
+                "mov x3, %1\n\t"
+                "mov x4, %2\n\t"
+                "ror x12, x12, #3  ; ror x12, x12, #13\n\t"
+                "ror x12, x12, #51 ; ror x12, x12, #61\n\t"
+                "orr x10, x10, x10\n\t"
+                "mov %0, x3"
+                : "=r"(vg_res)
+                : "r"(0UL), "r"(&vg_args[0])
+                : "cc", "memory", "x3", "x4");
+#endif
             (void)vg_res;
         }
 #endif
@@ -161,6 +178,9 @@ static AREION_PQ_NOINLINE size_t capture_areion_pq_frame_and_reg_residue(
     );
 #elif (defined(__GNUC__) || defined(__clang__)) && (defined(__aarch64__) || defined(_M_ARM64))
     __asm__ __volatile__(
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+        "mov x18, xzr\n\t"
+#endif
         "mov x19, xzr\n\t"
         "mov x20, xzr\n\t"
         "mov x21, xzr\n\t"
@@ -179,7 +199,11 @@ static AREION_PQ_NOINLINE size_t capture_areion_pq_frame_and_reg_residue(
         "eor v13.16b, v13.16b, v13.16b\n\t"
         "eor v14.16b, v14.16b, v14.16b\n\t"
         "eor v15.16b, v15.16b, v15.16b\n\t"
-        : : : "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28",
+        : : :
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+              "x18",
+#endif
+              "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28",
               "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "memory"
     );
 #endif
@@ -400,6 +424,23 @@ static void cb_neg_regs(const void *p) {
     const uint64_t *masked = (const uint64_t *)p;
     areion_pq_dirty_simd_reg_for_test(*masked);
 }
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__aarch64__) && \
+    !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+static AREION_PQ_NOINLINE void dirty_arm64_x18_for_test(uint64_t masked) {
+    __asm__ __volatile__(
+        "mov x18, %0\n\t"
+        "mov x0, #0x5555555555555555\n\t"
+        "eor x18, x18, x0\n\t"
+        "mov x0, xzr"
+        :
+        : "r"(masked)
+        : "x0", "x18", "memory");
+}
+static void cb_neg_arm64_x18(const void *p) {
+    const uint64_t *masked = (const uint64_t *)p;
+    dirty_arm64_x18_for_test(*masked);
+}
+#endif
 #endif
 
 static void test_negative_controls(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
@@ -452,6 +493,29 @@ static void test_negative_controls(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
                    (unsigned long long)leaked, (unsigned)(off - AREION_PQ_RESIDUE_WINDOW));
         }
     }
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__aarch64__) && \
+    !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+    {
+        const uint64_t mask = 0x5555555555555555ULL;
+        const uint64_t x18_secret = 0xDCBA9876543210FEULL;
+        uint64_t masked = x18_secret ^ mask;
+        target_list_t targets;
+        uint64_t leaked = 0;
+        size_t off = 0;
+        size_t written;
+
+        written = capture_areion_pq_frame_and_reg_residue(cb_neg_arm64_x18, &masked, res);
+        targets_init(&targets);
+        targets.words[targets.count++] = x18_secret;
+        if (written == 0 || !scan_for_areion_pq_words_in_regs(res, &targets, &leaked, &off)) {
+            (void)fprintf(stderr, "FAIL: NegativeControl_ARM64_X18 did not detect intentional x18 canary\n");
+            g_zeroize_failures++;
+        } else {
+            printf("NegativeControl_ARM64_X18 ... OK (caught 0x%016llx at reg dump offset %u)\n",
+                   (unsigned long long)leaked, (unsigned)(off - AREION_PQ_RESIDUE_WINDOW));
+        }
+    }
+#endif
 #endif
 }
 
@@ -702,17 +766,37 @@ static void cb_public_witness(const void *p) {
     uint8_t c[32];
     uint8_t w256[AREION_PQ_WITNESS256_SIZE];
     uint8_t wem[AREION_PQ_WITNESS_EM2_256_SIZE];
+    uint8_t w_zero[AREION_PQ_WITNESS_EM2_256_SIZE];
     int ok;
 
+    memset(w_zero, 0, sizeof(w_zero));
     areion_pq_extract_witness256(c, w256, ctx->secret, ctx->secret + 32, ctx->secret + 64);
     ok = areion_pq_verify_witness256(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, w256);
-    (void)ok;
+    if (ok != 1) {
+        g_zeroize_failures++;
+    }
+    ok = areion_pq_verify_witness256(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, w_zero);
+    if (ok != 0) {
+        g_zeroize_failures++;
+    }
     areion_pq_extract_witness256_p2(c, w256, ctx->secret, ctx->secret + 32, ctx->secret + 64);
     ok = areion_pq_verify_witness256_p2(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, w256);
-    (void)ok;
+    if (ok != 1) {
+        g_zeroize_failures++;
+    }
+    ok = areion_pq_verify_witness256_p2(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, w_zero);
+    if (ok != 0) {
+        g_zeroize_failures++;
+    }
     areion_pq_extract_witness_em2_256(c, wem, ctx->secret, ctx->secret + 32, ctx->secret + 64);
     ok = areion_pq_verify_witness_em2_256(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, wem);
-    (void)ok;
+    if (ok != 1) {
+        g_zeroize_failures++;
+    }
+    ok = areion_pq_verify_witness_em2_256(ctx->secret, c, ctx->secret + 32, ctx->secret + 64, w_zero);
+    if (ok != 0) {
+        g_zeroize_failures++;
+    }
 
     areion_pq_zeroize(c, sizeof(c));
     areion_pq_zeroize(w256, sizeof(w256));
@@ -775,14 +859,29 @@ static void test_public_api_across_tiers(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
         "purec", "aesni", "vex", "vaesavx2", "avx512", "arm64"
     };
     public_api_ctx_t ctx;
-    target_list_t targets;
+    target_list_t targets, witness_targets;
+    uint8_t c256[32], c256_p2[32], cem[32];
+    uint8_t w256[AREION_PQ_WITNESS256_SIZE], w256_p2[AREION_PQ_WITNESS256_SIZE];
+    uint8_t wem[AREION_PQ_WITNESS_EM2_256_SIZE];
     size_t i, t;
 
     for (i = 0; i < sizeof(ctx.secret); i++) {
         ctx.secret[i] = (uint8_t)(((i * 29U + 17U) & 0x7FU) | 0x80U);
     }
+    areion_pq_extract_witness256(c256, w256, ctx.secret, ctx.secret + 32, ctx.secret + 64);
+    areion_pq_extract_witness256_p2(c256_p2, w256_p2, ctx.secret, ctx.secret + 32, ctx.secret + 64);
+    areion_pq_extract_witness_em2_256(cem, wem, ctx.secret, ctx.secret + 32, ctx.secret + 64);
+
     targets_init(&targets);
     targets_add_bytes(&targets, ctx.secret, sizeof(ctx.secret));
+
+    witness_targets = targets;
+    targets_add_bytes(&witness_targets, c256, sizeof(c256));
+    targets_add_bytes(&witness_targets, c256_p2, sizeof(c256_p2));
+    targets_add_bytes(&witness_targets, cem, sizeof(cem));
+    targets_add_bytes(&witness_targets, w256, sizeof(w256));
+    targets_add_bytes(&witness_targets, w256_p2, sizeof(w256_p2));
+    targets_add_bytes(&witness_targets, wem, sizeof(wem));
 
     for (t = 0; t < sizeof(tiers) / sizeof(tiers[0]); t++) {
         size_t written;
@@ -791,7 +890,7 @@ static void test_public_api_across_tiers(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
         }
 
         written = capture_areion_pq_frame_and_reg_residue(cb_public_witness, &ctx, res);
-        assert_no_leak(tiers[t], "public_witness_ops", written, res, &targets);
+        assert_no_leak(tiers[t], "public_witness_ops", written, res, &witness_targets);
 
         written = capture_areion_pq_frame_and_reg_residue(cb_public_kdf_aead_hpke, &ctx, res);
         assert_no_leak(tiers[t], "public_kdf_aead_hpke_ops", written, res, &targets);
@@ -801,8 +900,346 @@ static void test_public_api_across_tiers(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
     }
 
     (void)areion_pq_set_tier("auto");
+    areion_pq_zeroize(c256, sizeof(c256));
+    areion_pq_zeroize(c256_p2, sizeof(c256_p2));
+    areion_pq_zeroize(cem, sizeof(cem));
+    areion_pq_zeroize(w256, sizeof(w256));
+    areion_pq_zeroize(w256_p2, sizeof(w256_p2));
+    areion_pq_zeroize(wem, sizeof(wem));
     areion_pq_zeroize(&ctx, sizeof(ctx));
     printf("public API secret-residue scan across all supported tiers ... OK\n");
+}
+
+/* =========================================================================
+ * 4b. 512 KiB Deep-Stack Signature Residue Verification (FAEST & SLH-DSA)
+ * ========================================================================= */
+
+#define AREION_PQ_DEEP_RESIDUE_WINDOW (512UL * 1024UL)
+#define AREION_PQ_DEEP_STACK_WORDS    (AREION_PQ_DEEP_RESIDUE_WINDOW / 8UL)
+
+#if !AREION_PQ_SANITIZER_NO_STACK_PROBE
+static AREION_PQ_NOINLINE uintptr_t seed_or_read_deep_stack_window(
+    int read_mode, uint64_t *out) {
+    volatile uint64_t window[AREION_PQ_DEEP_STACK_WORDS];
+    volatile uintptr_t addr = (uintptr_t)&window[0];
+    size_t i;
+    if (read_mode == 0) {
+        for (i = 0; i < AREION_PQ_DEEP_STACK_WORDS; i++) {
+            window[i] = AREION_PQ_RESIDUE_SENTINEL;
+        }
+    } else {
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
+        {
+            volatile unsigned long vg_args[6];
+            unsigned long vg_res = 0UL;
+            vg_args[0] = 0x4d430002UL;
+            vg_args[1] = (unsigned long)addr;
+            vg_args[2] = (unsigned long)sizeof(window);
+            vg_args[3] = 0UL;
+            vg_args[4] = 0UL;
+            vg_args[5] = 0UL;
+#if defined(__x86_64__)
+            __asm__ __volatile__(
+                "rolq $3,  %%rdi ; rolq $13, %%rdi\n\t"
+                "rolq $61, %%rdi ; rolq $51, %%rdi\n\t"
+                "xchgq %%rbx, %%rbx"
+                : "=d"(vg_res)
+                : "a"(&vg_args[0]), "0"(0UL)
+                : "cc", "memory");
+#else
+            __asm__ __volatile__(
+                "mov x3, %1\n\t"
+                "mov x4, %2\n\t"
+                "ror x12, x12, #3  ; ror x12, x12, #13\n\t"
+                "ror x12, x12, #51 ; ror x12, x12, #61\n\t"
+                "orr x10, x10, x10\n\t"
+                "mov %0, x3"
+                : "=r"(vg_res)
+                : "r"(0UL), "r"(&vg_args[0])
+                : "cc", "memory", "x3", "x4");
+#endif
+            (void)vg_res;
+        }
+#endif
+        for (i = 0; i < AREION_PQ_DEEP_STACK_WORDS; i++) {
+            out[i] = window[i];
+        }
+    }
+    areion_pq_compiler_barrier();
+    return addr;
+}
+
+static AREION_PQ_NOINLINE uint64_t areion_pq_deep_call(
+    areion_pq_probe_cb_t fn, const void *ctx, size_t idx) {
+    volatile uint64_t pad[AREION_PQ_RESIDUE_PAD_WORDS];
+    volatile size_t vidx = idx;
+    pad[vidx % AREION_PQ_RESIDUE_PAD_WORDS] = 1ULL;
+    pad[(vidx + 7U) % AREION_PQ_RESIDUE_PAD_WORDS] = 2ULL;
+    fn(ctx);
+    return pad[(vidx + 7U) % AREION_PQ_RESIDUE_PAD_WORDS];
+}
+
+static AREION_PQ_NOINLINE size_t capture_areion_pq_deep_stack_residue(
+    areion_pq_probe_cb_t fn, const void *ctx, uint64_t *dst) {
+    uintptr_t a0 = seed_or_read_deep_stack_window(0, dst);
+    uintptr_t a1;
+    size_t i, written = 0;
+    g_areion_pq_sink = areion_pq_deep_call(fn, ctx, 0U);
+    a1 = seed_or_read_deep_stack_window(1, dst);
+    if (a0 != a1) {
+        (void)fprintf(stderr, "FAIL: deep stack window address mismatch (0x%llx != 0x%llx)\n",
+                      (unsigned long long)a0, (unsigned long long)a1);
+        g_zeroize_failures++;
+    }
+    for (i = 0; i < AREION_PQ_DEEP_STACK_WORDS; i++) {
+        if (dst[i] != AREION_PQ_RESIDUE_SENTINEL) {
+            written++;
+        }
+    }
+    return written;
+}
+
+static bool scan_for_areion_pq_deep_words(
+    const uint64_t *window, const target_list_t *targets,
+    uint64_t *leaked_word, size_t *leaked_off) {
+    size_t i, j;
+    for (i = 0; i < AREION_PQ_DEEP_STACK_WORDS; i++) {
+        uint64_t w = window[i];
+        if (w == 0ULL || w == AREION_PQ_RESIDUE_SENTINEL) {
+            continue;
+        }
+        for (j = 0; j < targets->count; j++) {
+            uint64_t t = targets->words[j];
+            if (t != 0ULL && w == t) {
+                *leaked_word = t;
+                *leaked_off = i * 8U;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static AREION_PQ_NOINLINE void leaky_deep_areion_pq_frame(uint64_t secret) {
+    volatile uint64_t frame[25600];
+    frame[25000] = secret;
+    frame[25001] = secret;
+    g_areion_pq_sink = frame[25000];
+}
+
+static void cb_neg_deep_stack(const void *p) {
+    const uint64_t *s = (const uint64_t *)p;
+    leaky_deep_areion_pq_frame(*s);
+}
+#endif
+
+typedef struct {
+    uint8_t sig128[AREION_PQ_FAEST128F_SIG_SIZE];
+    uint8_t sig_em2[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    uint8_t sig_slh[AREION_PQ_SLHDSA128F_SIG_SIZE];
+} deep_sig_out_t;
+
+typedef struct {
+    uint8_t sk128[AREION_PQ_FAEST128_SK_SIZE];
+    uint8_t opt16[16];
+    uint8_t sk_em2[AREION_PQ_FAEST256_SK_SIZE];
+    uint8_t opt32[32];
+    uint8_t sk_slh[AREION_PQ_SLHDSA128_SK_SIZE];
+    uint8_t msg[40];
+    deep_sig_out_t *out;
+} deep_sig_ctx_t;
+
+static void cb_deep_faest128f(const void *p) {
+    const deep_sig_ctx_t *ctx = (const deep_sig_ctx_t *)p;
+    areion_pq_faest_sign128f(ctx->out->sig128, ctx->sk128, ctx->msg, sizeof(ctx->msg), ctx->opt16);
+}
+
+static void cb_deep_faest_em2_256f(const void *p) {
+    const deep_sig_ctx_t *ctx = (const deep_sig_ctx_t *)p;
+    areion_pq_faest_em2_sign256f(ctx->out->sig_em2, ctx->sk_em2, ctx->msg, sizeof(ctx->msg), ctx->opt32);
+}
+
+static void cb_deep_slhdsa128f(const void *p) {
+    const deep_sig_ctx_t *ctx = (const deep_sig_ctx_t *)p;
+    areion_pq_slhdsa_sign128f(ctx->out->sig_slh, ctx->sk_slh, ctx->msg, sizeof(ctx->msg), ctx->opt16);
+}
+
+static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS]) {
+    uint64_t *deep_res = (uint64_t *)calloc(AREION_PQ_DEEP_STACK_WORDS, sizeof(uint64_t));
+    deep_sig_ctx_t *ctx = (deep_sig_ctx_t *)calloc(1U, sizeof(deep_sig_ctx_t));
+    deep_sig_out_t *sig_out = (deep_sig_out_t *)calloc(1U, sizeof(deep_sig_out_t));
+    uint8_t seed128[32], pk128[AREION_PQ_FAEST128_PK_SIZE];
+    uint8_t seed256[64], pk256[AREION_PQ_FAEST256_PK_SIZE];
+    uint8_t seed_slh[48], pk_slh[AREION_PQ_SLHDSA128_PK_SIZE];
+    uint8_t kpub_slh[64], ksk_slh[64];
+    uint8_t k32[32], k2[32], c_dummy[32], w256[288], w_em2[576];
+    target_list_t t_faest128, t_faest_em2, t_slh128;
+    const char *tiers[2];
+    size_t num_tiers = 0U, i, t;
+    const char *orig_tier;
+
+    if (deep_res == NULL || ctx == NULL || sig_out == NULL) {
+        (void)fprintf(stderr, "FAIL: out of memory in test_deep_signature_zeroization\n");
+        g_zeroize_failures++;
+        free(deep_res);
+        free(ctx);
+        free(sig_out);
+        return;
+    }
+    ctx->out = sig_out;
+
+#if !AREION_PQ_SANITIZER_NO_STACK_PROBE
+    {
+        const uint64_t canary = 0xCAFEBABE2468ACE1ULL;
+        target_list_t neg_t;
+        uint64_t leaked = 0;
+        size_t off = 0;
+        size_t written = capture_areion_pq_deep_stack_residue(cb_neg_deep_stack, &canary, deep_res);
+        targets_init(&neg_t);
+        neg_t.words[neg_t.count++] = canary;
+        if (written == 0 || !scan_for_areion_pq_deep_words(deep_res, &neg_t, &leaked, &off)) {
+            (void)fprintf(stderr, "FAIL: NegativeControl_DeepStack did not detect 200 KiB stack canary\n");
+            g_zeroize_failures++;
+        } else {
+            printf("NegativeControl_DeepStack ... OK (caught 0x%016llx at deep offset %u)\n",
+                   (unsigned long long)leaked, (unsigned)off);
+        }
+    }
+#endif
+
+    for (i = 0; i < sizeof(seed128); i++) seed128[i] = (uint8_t)(0x31U + i * 5U);
+    for (i = 0; i < sizeof(seed256); i++) seed256[i] = (uint8_t)(0x43U + i * 3U);
+    for (i = 0; i < sizeof(seed_slh); i++) seed_slh[i] = (uint8_t)(0x57U + i * 7U);
+    for (i = 0; i < sizeof(ctx->opt16); i++) ctx->opt16[i] = (uint8_t)(0x91U + i * 7U);
+    for (i = 0; i < sizeof(ctx->opt32); i++) ctx->opt32[i] = (uint8_t)(0xA7U + i * 5U);
+    for (i = 0; i < sizeof(ctx->msg); i++) ctx->msg[i] = (uint8_t)(0x11U + i);
+
+    areion_pq_faest_keygen128f(pk128, ctx->sk128, seed128);
+    {
+        uint8_t p_seed[32], k128[128], z64[64], tm[64], t_pub[32], m_pub[32];
+        memset(z64, 0, sizeof(z64));
+        memcpy(&k32[0], &ctx->sk128[0], 16U);
+        memcpy(&k32[16], &ctx->sk128[0], 16U);
+        memcpy(&p_seed[0], &ctx->sk128[16], 16U);
+        memcpy(&p_seed[16], &ctx->sk128[16], 16U);
+        memcpy(&k128[0], p_seed, 32U);
+        memcpy(&k128[32], p_seed, 32U);
+        memcpy(&k128[64], p_seed, 32U);
+        memcpy(&k128[96], p_seed, 32U);
+        areion_soem512(tm, k128, z64);
+        memcpy(t_pub, &tm[0], 32U);
+        memcpy(m_pub, &tm[32], 32U);
+        t_pub[0] |= 0x02U;
+        t_pub[16] |= 0x02U;
+        areion_pq_mul_ortho256(k2, t_pub, k32);
+        areion_pq_extract_witness256(c_dummy, w256, m_pub, k32, k2);
+        if (memcmp(c_dummy, &ctx->sk128[32], 32U) != 0) {
+            (void)fprintf(stderr, "FAIL: FAEST-128f target witness derivation mismatch\n");
+            g_zeroize_failures++;
+        }
+        targets_init(&t_faest128);
+        targets_add_bytes(&t_faest128, seed128, 16U);
+        targets_add_bytes(&t_faest128, k32, 32U);
+        targets_add_bytes(&t_faest128, k2, 32U);
+        targets_add_bytes(&t_faest128, w256, sizeof(w256));
+        areion_pq_zeroize(p_seed, sizeof(p_seed));
+        areion_pq_zeroize(k128, sizeof(k128));
+        areion_pq_zeroize(tm, sizeof(tm));
+        areion_pq_zeroize(t_pub, sizeof(t_pub));
+        areion_pq_zeroize(m_pub, sizeof(m_pub));
+    }
+
+    areion_pq_faest_em2_keygen256f(pk256, ctx->sk_em2, seed256);
+    {
+        uint8_t k128[128], z64[64], tm[64], m_pub2[32], k2_em[32], c_dummy2[32];
+        memset(z64, 0, sizeof(z64));
+        memcpy(&k128[0], &ctx->sk_em2[32], 32U);
+        memcpy(&k128[32], &ctx->sk_em2[32], 32U);
+        memcpy(&k128[64], &ctx->sk_em2[32], 32U);
+        memcpy(&k128[96], &ctx->sk_em2[32], 32U);
+        areion_soem512(tm, k128, z64);
+        memcpy(m_pub2, &tm[32], 32U);
+        areion_pq_ortho_sigma256(k2_em, ctx->sk_em2);
+        memset(c_dummy2, 0, sizeof(c_dummy2));
+        areion_pq_extract_witness_em2_256(c_dummy2, w_em2, m_pub2, ctx->sk_em2, k2_em);
+        if (memcmp(c_dummy2, &ctx->sk_em2[64], 32U) != 0) {
+            (void)fprintf(stderr, "FAIL: FAEST-EM2-256f target witness derivation mismatch\n");
+            g_zeroize_failures++;
+        }
+        targets_init(&t_faest_em2);
+        targets_add_bytes(&t_faest_em2, seed256, 32U);
+        targets_add_bytes(&t_faest_em2, k2_em, 32U);
+        targets_add_bytes(&t_faest_em2, w_em2, sizeof(w_em2));
+        areion_pq_zeroize(k128, sizeof(k128));
+        areion_pq_zeroize(tm, sizeof(tm));
+        areion_pq_zeroize(m_pub2, sizeof(m_pub2));
+        areion_pq_zeroize(k2_em, sizeof(k2_em));
+        areion_pq_zeroize(c_dummy2, sizeof(c_dummy2));
+    }
+
+    areion_pq_slhdsa_keygen128f(pk_slh, ctx->sk_slh, seed_slh);
+    areion_pq_slh_expand_seed128(kpub_slh, ksk_slh, &seed_slh[32], &seed_slh[0]);
+    targets_init(&t_slh128);
+    targets_add_bytes(&t_slh128, seed_slh, 32U);
+    targets_add_bytes(&t_slh128, ksk_slh, 64U);
+
+    (void)areion_pq_set_tier("auto");
+    orig_tier = areion_pq_tier();
+    tiers[num_tiers++] = "purec";
+    if (strcmp(orig_tier, "purec") != 0) {
+        tiers[num_tiers++] = orig_tier;
+    }
+
+    for (t = 0; t < num_tiers; t++) {
+        size_t written;
+        if (areion_pq_set_tier(tiers[t]) != 0) {
+            continue;
+        }
+#if !AREION_PQ_SANITIZER_NO_STACK_PROBE
+        {
+            uint64_t word = 0;
+            size_t off = 0;
+            written = capture_areion_pq_deep_stack_residue(cb_deep_faest128f, ctx, deep_res);
+            if (written == 0 || scan_for_areion_pq_deep_words(deep_res, &t_faest128, &word, &off)) {
+                (void)fprintf(stderr, "FAIL [%s] faest_sign128f deep stack residue (written=%zu word=0x%016llx off=%zu)\n",
+                              tiers[t], written, (unsigned long long)word, off);
+                g_zeroize_failures++;
+            }
+            written = capture_areion_pq_deep_stack_residue(cb_deep_faest_em2_256f, ctx, deep_res);
+            if (written == 0 || scan_for_areion_pq_deep_words(deep_res, &t_faest_em2, &word, &off)) {
+                (void)fprintf(stderr, "FAIL [%s] faest_em2_sign256f deep stack residue (written=%zu word=0x%016llx off=%zu)\n",
+                              tiers[t], written, (unsigned long long)word, off);
+                g_zeroize_failures++;
+            }
+            written = capture_areion_pq_deep_stack_residue(cb_deep_slhdsa128f, ctx, deep_res);
+            if (written == 0 || scan_for_areion_pq_deep_words(deep_res, &t_slh128, &word, &off)) {
+                (void)fprintf(stderr, "FAIL [%s] slhdsa_sign128f deep stack residue (written=%zu word=0x%016llx off=%zu)\n",
+                              tiers[t], written, (unsigned long long)word, off);
+                g_zeroize_failures++;
+            }
+        }
+#endif
+        written = capture_areion_pq_frame_and_reg_residue(cb_deep_faest128f, ctx, res);
+        assert_no_leak(tiers[t], "faest_sign128f_regs", written, res, &t_faest128);
+        written = capture_areion_pq_frame_and_reg_residue(cb_deep_slhdsa128f, ctx, res);
+        assert_no_leak(tiers[t], "slhdsa_sign128f_regs", written, res, &t_slh128);
+    }
+
+    (void)areion_pq_set_tier("auto");
+    areion_pq_zeroize(sig_out, sizeof(*sig_out));
+    areion_pq_zeroize(ctx, sizeof(*ctx));
+    areion_pq_zeroize(seed128, sizeof(seed128));
+    areion_pq_zeroize(seed256, sizeof(seed256));
+    areion_pq_zeroize(seed_slh, sizeof(seed_slh));
+    areion_pq_zeroize(k32, sizeof(k32));
+    areion_pq_zeroize(k2, sizeof(k2));
+    areion_pq_zeroize(ksk_slh, sizeof(ksk_slh));
+    areion_pq_zeroize(w256, sizeof(w256));
+    areion_pq_zeroize(w_em2, sizeof(w_em2));
+    free(deep_res);
+    free(sig_out);
+    free(ctx);
+    printf("512 KiB deep-stack signature zeroization (FAEST & SLH-DSA) ... OK\n");
 }
 
 /* =========================================================================
@@ -866,9 +1303,11 @@ static void test_failed_decrypt_zeroization(void) {
  * ========================================================================= */
 
 static void test_timecop_taint(void) {
+    static const char *const tc_tiers[] = { "purec", "auto" };
     uint8_t secret[128];
     uint8_t c[32];
     uint8_t w[AREION_PQ_WITNESS256_SIZE];
+    uint8_t w_em2[AREION_PQ_WITNESS_EM2_256_SIZE];
     uint8_t nonce[32] = {0};
     uint8_t aad[16] = {1, 2, 3, 4};
     uint8_t pt[64] = {0};
@@ -876,46 +1315,66 @@ static void test_timecop_taint(void) {
     uint8_t dec[64];
     uint8_t tag[32];
     int ok;
-    size_t i;
+    size_t i, t;
 
-    for (i = 0; i < sizeof(secret); i++) {
-        secret[i] = (uint8_t)(i * 7u + 3u);
-    }
+    for (t = 0; t < sizeof(tc_tiers) / sizeof(tc_tiers[0]); t++) {
+        (void)areion_pq_set_tier(tc_tiers[t]);
+        for (i = 0; i < sizeof(secret); i++) {
+            secret[i] = (uint8_t)(i * 7u + 3u);
+        }
 
-    TIMECOP_POISON(secret, sizeof(secret));
-    TIMECOP_POISON(pt, sizeof(pt));
+        TIMECOP_POISON(secret, sizeof(secret));
+        TIMECOP_POISON(pt, sizeof(pt));
 
-    areion_pq_extract_witness256(c, w, secret, secret + 32, secret + 64);
-    TIMECOP_UNPOISON(c, sizeof(c));
-    ok = areion_pq_verify_witness256(secret, c, secret + 32, secret + 64, w);
-    TIMECOP_UNPOISON(&ok, sizeof(ok));
-    if (ok != 1) {
+        areion_pq_extract_witness256(c, w, secret, secret + 32, secret + 64);
+        TIMECOP_UNPOISON(c, sizeof(c));
+        ok = areion_pq_verify_witness256(secret, c, secret + 32, secret + 64, w);
+        TIMECOP_UNPOISON(&ok, sizeof(ok));
+        if (ok != 1) {
+            TIMECOP_UNPOISON(secret, sizeof(secret));
+            TIMECOP_UNPOISON(pt, sizeof(pt));
+            TIMECOP_UNPOISON(w, sizeof(w));
+            (void)fprintf(stderr, "FAIL: timecop verify_witness256 failed\n");
+            g_zeroize_failures++;
+            return;
+        }
+
+        areion_pq_extract_witness_em2_256(c, w_em2, secret, secret + 32, secret + 64);
+        TIMECOP_UNPOISON(c, sizeof(c));
+        ok = areion_pq_verify_witness_em2_256(secret, c, secret + 32, secret + 64, w_em2);
+        TIMECOP_UNPOISON(&ok, sizeof(ok));
+        if (ok != 1) {
+            TIMECOP_UNPOISON(secret, sizeof(secret));
+            TIMECOP_UNPOISON(pt, sizeof(pt));
+            TIMECOP_UNPOISON(w, sizeof(w));
+            TIMECOP_UNPOISON(w_em2, sizeof(w_em2));
+            (void)fprintf(stderr, "FAIL: timecop verify_witness_em2_256 failed\n");
+            g_zeroize_failures++;
+            return;
+        }
+
+        areion_pq_tem2_siv_encrypt(ct, tag, secret, nonce, aad, sizeof(aad), pt, sizeof(pt));
+        ok = areion_pq_tem2_siv_decrypt(dec, secret, nonce, aad, sizeof(aad), ct, sizeof(ct), tag);
+        TIMECOP_UNPOISON(&ok, sizeof(ok));
         TIMECOP_UNPOISON(secret, sizeof(secret));
         TIMECOP_UNPOISON(pt, sizeof(pt));
+        TIMECOP_UNPOISON(ct, sizeof(ct));
+        TIMECOP_UNPOISON(dec, sizeof(dec));
+        TIMECOP_UNPOISON(tag, sizeof(tag));
         TIMECOP_UNPOISON(w, sizeof(w));
-        (void)fprintf(stderr, "FAIL: timecop verify_witness256 failed\n");
-        g_zeroize_failures++;
-        return;
+        TIMECOP_UNPOISON(w_em2, sizeof(w_em2));
+
+        if (ok != 1) {
+            (void)fprintf(stderr, "FAIL: timecop tem2_siv_decrypt failed\n");
+            g_zeroize_failures++;
+            return;
+        }
     }
 
-    areion_pq_tem2_siv_encrypt(ct, tag, secret, nonce, aad, sizeof(aad), pt, sizeof(pt));
-    ok = areion_pq_tem2_siv_decrypt(dec, secret, nonce, aad, sizeof(aad), ct, sizeof(ct), tag);
-    TIMECOP_UNPOISON(&ok, sizeof(ok));
-    TIMECOP_UNPOISON(secret, sizeof(secret));
-    TIMECOP_UNPOISON(pt, sizeof(pt));
-    TIMECOP_UNPOISON(ct, sizeof(ct));
-    TIMECOP_UNPOISON(dec, sizeof(dec));
-    TIMECOP_UNPOISON(tag, sizeof(tag));
-    TIMECOP_UNPOISON(w, sizeof(w));
-
-    if (ok != 1) {
-        (void)fprintf(stderr, "FAIL: timecop tem2_siv_decrypt failed\n");
-        g_zeroize_failures++;
-        return;
-    }
-
+    (void)areion_pq_set_tier("auto");
     areion_pq_zeroize(secret, sizeof(secret));
     areion_pq_zeroize(w, sizeof(w));
+    areion_pq_zeroize(w_em2, sizeof(w_em2));
     printf("Timecop constant-time secret-taint verification ... OK\n");
 }
 
@@ -935,6 +1394,7 @@ int main(void) {
     test_direct_asm_kernels(res);
 #endif
     test_public_api_across_tiers(res);
+    test_deep_signature_zeroization(res);
     test_failed_decrypt_zeroization();
     test_timecop_taint();
 

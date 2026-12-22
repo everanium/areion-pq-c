@@ -33,13 +33,19 @@
  * 1. Software Stack Frame Zeroization & Small Block Helpers
  * ========================================================================= */
 
+#if !defined(__OPTIMIZE__)
+#define AREION_PQ_WIPE_STACK_WORDS 1024U
+#else
+#define AREION_PQ_WIPE_STACK_WORDS 768U
+#endif
+
 static AREION_PQ_NOINLINE AREION_PQ_NO_STACK_PROTECTOR void areion_pq_wipe_software_stack(void) {
-    volatile uint64_t frame[768];
+    volatile uint64_t frame[AREION_PQ_WIPE_STACK_WORDS];
     size_t i;
 #if defined(__GNUC__) || defined(__clang__)
     const void *fp = __builtin_frame_address(0);
 #endif
-    for (i = 0U; i < 768U; i++) {
+    for (i = 0U; i < AREION_PQ_WIPE_STACK_WORDS; i++) {
         frame[i] = 0ULL;
     }
 #if defined(__GNUC__) || defined(__clang__)
@@ -835,6 +841,9 @@ static int pq_verify_witness256_internal(
                    (uint32_t)areion_pq_ct_eq(w, w_exp, 288U));
         areion_pq_secure_wipe(c_exp, sizeof(c_exp));
         pq_wipe288(w_exp);
+#if !defined(__OPTIMIZE__)
+        (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
+#endif
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
@@ -916,7 +925,17 @@ static AREION_PQ_NOINLINE int pq_verify_witness_em2_256_purec_body(
     ok1 = pq_verify_witness256_purec_body(m, u_p1, k1, pq_zero32, &w[0], areion_pq_rc_p1);
     ok2 = pq_verify_witness256_purec_body(u_p1, c, k2, k12, &w[288], areion_pq_rc_p2);
 
-    return (ok1 != 0 && ok2 != 0) ? 1 : 0;
+    areion_pq_secure_wipe(x0, sizeof(x0));
+    areion_pq_secure_wipe(x1, sizeof(x1));
+    areion_pq_secure_wipe(a_next9, sizeof(a_next9));
+    areion_pq_secure_wipe(u9, sizeof(u9));
+    areion_pq_secure_wipe(b_next9, sizeof(b_next9));
+    areion_pq_secure_wipe(u_p1, sizeof(u_p1));
+    areion_pq_secure_wipe(k12, sizeof(k12));
+    areion_pq_secure_wipe(q, sizeof(q));
+    areion_pq_secure_wipe(q_rc, sizeof(q_rc));
+
+    return (int)((uint32_t)ok1 & (uint32_t)ok2);
 }
 
 int areion_pq_verify_witness_em2_256(
@@ -940,6 +959,9 @@ int areion_pq_verify_witness_em2_256(
         areion_pq_secure_wipe(k12, sizeof(k12));
         pq_wipe288(w1_exp);
         pq_wipe288(w2_exp);
+#if !defined(__OPTIMIZE__)
+        (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
+#endif
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
@@ -1101,39 +1123,55 @@ void areion_pq_kdf_expand(
     areion_pq_clobber_scratch_gprs();
 }
 
+static inline void pq_gf512_mul2(uint64_t w[8]) {
+    uint64_t top = w[7] >> 63U;
+    w[7] = (w[7] << 1U) | (w[6] >> 63U);
+    w[6] = (w[6] << 1U) | (w[5] >> 63U);
+    w[5] = (w[5] << 1U) | (w[4] >> 63U);
+    w[4] = (w[4] << 1U) | (w[3] >> 63U);
+    w[3] = (w[3] << 1U) | (w[2] >> 63U);
+    w[2] = (w[2] << 1U) | (w[1] >> 63U);
+    w[1] = (w[1] << 1U) | (w[0] >> 63U);
+    w[0] = (w[0] << 1U) ^ ((0ULL - top) & UINT64_C(0x125));
+}
+
+static inline void pq_gf512_ensure_nonzero(uint64_t w[8]) {
+    uint64_t z = w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7];
+    uint64_t is_zero = ((z | (0ULL - z)) >> 63U) ^ 1ULL;
+    w[0] |= is_zero;
+}
+
 static void pq_tem2_siv_absorb_stream(
-    uint8_t acc[64], const uint8_t key[128],
-    const uint8_t *data, size_t data_len, uint64_t dom) {
-    uint8_t keys4[4][128];
+    uint64_t acc[8], uint64_t delta[8], const uint8_t keys4[4][128],
+    const uint8_t *data, size_t data_len) {
     uint8_t in4[4][64], mac4[4][64];
     uint8_t in_blk[64], mac_blk[64];
-    uint64_t idx = 0U;
     size_t off = 0U;
-    unsigned int lane;
+    unsigned int lane, k;
 
-    for (lane = 0U; lane < 4U; lane++) {
-        memcpy(keys4[lane], key, 128U);
+    if (data_len == 0U) {
+        return;
     }
 
     while (off + 256U <= data_len) {
         for (lane = 0U; lane < 4U; lane++) {
-            uint64_t w0, w1;
-            memcpy(in4[lane], &data[off + 64U * (size_t)lane], 64U);
-            w0 = areion_pq_load_le64(&in4[lane][0]) ^ (idx + (uint64_t)lane);
-            w1 = areion_pq_load_le64(&in4[lane][8]) ^ dom;
-            areion_pq_store_le64(&in4[lane][0], w0);
-            areion_pq_store_le64(&in4[lane][8], w1);
+            pq_gf512_mul2(delta);
+            for (k = 0U; k < 8U; k++) {
+                uint64_t w = areion_pq_load_le64(&data[off + 64U * (size_t)lane + 8U * (size_t)k]) ^ delta[k];
+                areion_pq_store_le64(&in4[lane][8U * (size_t)k], w);
+            }
         }
-        areion_soem512x4(mac4, (const uint8_t (*)[128])keys4, (const uint8_t (*)[64])in4);
+        areion_soem512x4(mac4, keys4, (const uint8_t (*)[64])in4);
         for (lane = 0U; lane < 4U; lane++) {
-            pq_xor64(acc, acc, mac4[lane]);
+            pq_gf512_mul2(acc);
+            for (k = 0U; k < 8U; k++) {
+                acc[k] ^= areion_pq_load_le64(&mac4[lane][8U * (size_t)k]);
+            }
         }
-        idx += 4U;
         off += 256U;
     }
 
     while (off < data_len) {
-        uint64_t w0, w1;
         size_t rem = data_len - off;
         if (rem > 64U) {
             rem = 64U;
@@ -1142,17 +1180,23 @@ static void pq_tem2_siv_absorb_stream(
         if (data != NULL && rem > 0U) {
             memcpy(in_blk, &data[off], rem);
         }
-        w0 = areion_pq_load_le64(&in_blk[0]) ^ idx;
-        w1 = areion_pq_load_le64(&in_blk[8]) ^ dom;
-        areion_pq_store_le64(&in_blk[0], w0);
-        areion_pq_store_le64(&in_blk[8], w1);
-        areion_soem512(mac_blk, key, in_blk);
-        pq_xor64(acc, acc, mac_blk);
-        idx++;
+        pq_gf512_mul2(delta);
+        if (rem < 64U) {
+            in_blk[rem] = 0x80U;
+            pq_gf512_mul2(delta);
+        }
+        for (k = 0U; k < 8U; k++) {
+            uint64_t w = areion_pq_load_le64(&in_blk[8U * (size_t)k]) ^ delta[k];
+            areion_pq_store_le64(&in_blk[8U * (size_t)k], w);
+        }
+        areion_soem512(mac_blk, keys4[0], in_blk);
+        pq_gf512_mul2(acc);
+        for (k = 0U; k < 8U; k++) {
+            acc[k] ^= areion_pq_load_le64(&mac_blk[8U * (size_t)k]);
+        }
         off += rem;
     }
 
-    areion_pq_secure_wipe(keys4, sizeof(keys4));
     areion_pq_secure_wipe(in4, sizeof(in4));
     areion_pq_secure_wipe(mac4, sizeof(mac4));
     areion_pq_secure_wipe(in_blk, sizeof(in_blk));
@@ -1163,20 +1207,64 @@ static void pq_tem2_siv_compute_tag(
     uint8_t tag[32], const uint8_t key[128], const uint8_t nonce[32],
     const uint8_t *ad, size_t ad_len,
     const uint8_t *plaintext, size_t plaintext_len) {
-    uint8_t acc[64];
+    uint8_t keys4[4][128];
+    uint8_t init4[4][64];
+    uint8_t init_out[4][64];
+    uint8_t acc_bytes[64];
+    uint64_t acc[8], delta_ad[8], delta_pt[8], fin_mask[8];
+    unsigned int lane, k;
 
-    memset(acc, 0, sizeof(acc));
-    memcpy(&acc[0], nonce, 32U);
-    areion_pq_store_le64(&acc[32], (uint64_t)ad_len);
-    areion_pq_store_le64(&acc[40], (uint64_t)plaintext_len);
-    areion_pq_store_le64(&acc[48], UINT64_C(0x54454D3253495630));
-    areion_soem512(acc, key, acc);
+    for (lane = 0U; lane < 4U; lane++) {
+        memcpy(keys4[lane], key, 128U);
+    }
 
-    pq_tem2_siv_absorb_stream(acc, key, ad, ad_len, UINT64_C(0x4144000000000001));
-    pq_tem2_siv_absorb_stream(acc, key, plaintext, plaintext_len, UINT64_C(0x5054000000000002));
-    areion_dm512(tag, acc);
+    memset(init4, 0, sizeof(init4));
+    memcpy(&init4[0][0], nonce, 32U);
+    areion_pq_store_le64(&init4[0][32], (uint64_t)ad_len);
+    areion_pq_store_le64(&init4[0][40], (uint64_t)plaintext_len);
+    areion_pq_store_le64(&init4[0][48], UINT64_C(0x54454D3253495630));
 
+    memcpy(&init4[1][0], nonce, 32U);
+    areion_pq_store_le64(&init4[1][48], UINT64_C(0x54454D3253495641));
+    areion_pq_store_le64(&init4[1][56], UINT64_C(0x4144000000000001));
+
+    memcpy(&init4[2][0], nonce, 32U);
+    areion_pq_store_le64(&init4[2][48], UINT64_C(0x54454D3253495650));
+    areion_pq_store_le64(&init4[2][56], UINT64_C(0x5054000000000002));
+
+    memcpy(&init4[3][0], nonce, 32U);
+    areion_pq_store_le64(&init4[3][32], (uint64_t)ad_len);
+    areion_pq_store_le64(&init4[3][40], (uint64_t)plaintext_len);
+    areion_pq_store_le64(&init4[3][48], UINT64_C(0x54454D3253495646));
+    areion_pq_store_le64(&init4[3][56], UINT64_C(0x46494E0000000003));
+
+    areion_soem512x4(init_out, (const uint8_t (*)[128])keys4, (const uint8_t (*)[64])init4);
+    for (k = 0U; k < 8U; k++) {
+        acc[k] = areion_pq_load_le64(&init_out[0][8U * (size_t)k]);
+        delta_ad[k] = areion_pq_load_le64(&init_out[1][8U * (size_t)k]);
+        delta_pt[k] = areion_pq_load_le64(&init_out[2][8U * (size_t)k]);
+        fin_mask[k] = areion_pq_load_le64(&init_out[3][8U * (size_t)k]);
+    }
+    pq_gf512_ensure_nonzero(delta_ad);
+    pq_gf512_ensure_nonzero(delta_pt);
+
+    pq_tem2_siv_absorb_stream(acc, delta_ad, (const uint8_t (*)[128])keys4, ad, ad_len);
+    pq_tem2_siv_absorb_stream(acc, delta_pt, (const uint8_t (*)[128])keys4, plaintext, plaintext_len);
+
+    for (k = 0U; k < 8U; k++) {
+        acc[k] ^= fin_mask[k];
+        areion_pq_store_le64(&acc_bytes[8U * (size_t)k], acc[k]);
+    }
+    areion_dm512(tag, acc_bytes);
+
+    areion_pq_secure_wipe(keys4, sizeof(keys4));
+    areion_pq_secure_wipe(init4, sizeof(init4));
+    areion_pq_secure_wipe(init_out, sizeof(init_out));
+    areion_pq_secure_wipe(acc_bytes, sizeof(acc_bytes));
     areion_pq_secure_wipe(acc, sizeof(acc));
+    areion_pq_secure_wipe(delta_ad, sizeof(delta_ad));
+    areion_pq_secure_wipe(delta_pt, sizeof(delta_pt));
+    areion_pq_secure_wipe(fin_mask, sizeof(fin_mask));
 }
 
 static AREION_PQ_NOINLINE void pq_tem2_siv_encrypt_body(
@@ -1341,6 +1429,7 @@ static AREION_PQ_NOINLINE int pq_tem2_siv_decrypt_body(
 
     pq_tem2_siv_compute_tag(expected_tag, key, nonce, ad, ad_len, plaintext, ct_len);
     ok = areion_pq_ct_eq(expected_tag, tag, 32U);
+    AREION_PQ_TIMECOP_UNPOISON(&ok, sizeof(ok));
     if (!ok && plaintext != NULL && ct_len > 0U) {
         areion_pq_zeroize(plaintext, ct_len);
     }
@@ -1833,7 +1922,7 @@ static void pq_slh_prf_msg(
     const uint8_t *msg, size_t msg_len, uint8_t *out) {
     uint8_t p_prf[32], o_rand[32], xee[32], v[32], b512[64], bj[32];
     uint8_t k_prf[64], dm_p[32], res[32];
-    size_t num_blocks = (msg_len / 32U) + 1U;
+    size_t num_blocks = (msg_len >> 5U) + 1U;
     size_t blk;
 
     if (p->n == 16U) {
@@ -1885,7 +1974,7 @@ static void pq_slh_h_msg(
     const uint8_t k_pub[64], const uint8_t *msg, size_t msg_len, uint8_t *out) {
     uint8_t r32[32], s32[32], root32[32], b512[64], v[32], v_ctr[32], bj[32];
     uint8_t in64[64], k128[128], out64[64];
-    size_t num_blocks = (msg_len / 32U) + 1U;
+    size_t num_blocks = (msg_len >> 5U) + 1U;
     size_t blk;
 
     if (p->n == 16U) {
@@ -2194,6 +2283,7 @@ static void pq_slh_xmss_node(
     memcpy(out, stack_node[0], 32U);
     areion_pq_secure_wipe(stack_node, sizeof(stack_node));
     areion_pq_secure_wipe(node, sizeof(node));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_slh_xmss_sign(
@@ -2246,6 +2336,7 @@ static void pq_slh_xmss_sign(
     memcpy(root_out, stack_node[0], 32U);
     areion_pq_secure_wipe(stack_node, sizeof(stack_node));
     areion_pq_secure_wipe(node, sizeof(node));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_slh_xmss_pk_from_sig(
@@ -2377,6 +2468,7 @@ static void pq_slh_fors_sign(
     areion_pq_secure_wipe(node, sizeof(node));
     areion_pq_secure_wipe(roots256, sizeof(roots256));
     areion_pq_secure_wipe(roots128, sizeof(roots128));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_slh_fors_pk_from_sig(
@@ -2445,9 +2537,9 @@ static void pq_slh_fors_pk_from_sig(
 static void pq_slh_split_digest(
     const pq_slh_params_t *p, const uint8_t *digest,
     const uint8_t **md_out, uint64_t *idx_tree_out, uint32_t *idx_leaf_out) {
-    uint32_t md_len = (p->k * p->a + 7U) / 8U;
-    uint32_t tree_bytes = (p->h - p->hp + 7U) / 8U;
-    uint32_t leaf_bytes = (p->hp + 7U) / 8U;
+    uint32_t md_len = (p->k * p->a + 7U) >> 3U;
+    uint32_t tree_bytes = (p->h - p->hp + 7U) >> 3U;
+    uint32_t leaf_bytes = (p->hp + 7U) >> 3U;
     uint32_t tree_bits = p->h - p->hp;
     uint64_t idx_tree = 0U;
     uint32_t idx_leaf = 0U;
@@ -3058,7 +3150,10 @@ static void pq_faest_expand_node(
         areion_dm512(h1, b_node);
         memcpy(c0, h0, 32U);
         memcpy(c1, h1, 32U);
+        areion_pq_secure_wipe(h1, sizeof(h1));
     }
+    areion_pq_secure_wipe(b_node, sizeof(b_node));
+    areion_pq_secure_wipe(h0, sizeof(h0));
 }
 
 static void pq_faest_expand_leaf(
@@ -3068,7 +3163,7 @@ static void pq_faest_expand_leaf(
     uint8_t k_leaf[64];
     uint8_t buf[24 * 32];
     uint32_t total_bytes = (com_out != NULL) ? (l_ext + lambda) : l_ext;
-    uint32_t num_blks = (total_bytes + 31U) / 32U;
+    uint32_t num_blks = (total_bytes + 31U) >> 5U;
     uint32_t blk = 0U;
 
     pq_pad32(&k_leaf[0], s_leaf, (size_t)lambda);
@@ -3076,7 +3171,7 @@ static void pq_faest_expand_leaf(
 
     if (row_out == NULL) {
         uint8_t in32[32], out32[32];
-        blk = l_ext / 32U;
+        blk = l_ext >> 5U;
         for (; blk < num_blks; blk++) {
             areion_pq_store_le64(&in32[0], (uint64_t)t);
             areion_pq_store_le64(&in32[8], (uint64_t)j);
@@ -3085,6 +3180,8 @@ static void pq_faest_expand_leaf(
             areion_soem256(out32, k_leaf, in32);
             memcpy(&buf[32U * (size_t)blk], out32, 32U);
         }
+        areion_pq_secure_wipe(in32, sizeof(in32));
+        areion_pq_secure_wipe(out32, sizeof(out32));
     } else {
         uint8_t keys4[4][64];
         uint8_t in4[4][32], out4[4][32];
@@ -3105,10 +3202,15 @@ static void pq_faest_expand_leaf(
             }
         }
         memcpy(row_out, &buf[0], (size_t)l_ext);
+        areion_pq_secure_wipe(keys4, sizeof(keys4));
+        areion_pq_secure_wipe(in4, sizeof(in4));
+        areion_pq_secure_wipe(out4, sizeof(out4));
     }
     if (com_out != NULL) {
         memcpy(com_out, &buf[l_ext], (size_t)lambda);
     }
+    areion_pq_secure_wipe(k_leaf, sizeof(k_leaf));
+    areion_pq_secure_wipe(buf, sizeof(buf));
 }
 
 typedef struct {
@@ -3525,6 +3627,7 @@ static void pq_qs_mul_ortho128_wires(
         areion_pq_store_le64(&p_cur[0], lo);
         areion_pq_store_le64(&p_cur[8], hi);
     }
+    areion_pq_secure_wipe(p_cur, sizeof(p_cur));
 }
 
 static void pq_qs_wire_from_witness_byte(
@@ -3537,7 +3640,7 @@ static void pq_qs_wire_from_witness_byte(
     }
 }
 
-static void pq_faest_eval_quicksilver_lane(
+static AREION_PQ_NOINLINE void pq_faest_eval_quicksilver_lane(
     const pq_faest_params_t *p,
     const uint8_t m_pub[32], const uint8_t t_pub[32], const uint8_t c_pub[32],
     const uint8_t *w_full, const uint8_t bit_tags[][16],
@@ -3545,49 +3648,30 @@ static void pq_faest_eval_quicksilver_lane(
     uint8_t a1_acc[16], uint8_t a0_or_bv_acc[16]) {
     pq_qs_byte_wire_t k1_wires[32], k2_wires[32];
     pq_qs_byte_wire_t x0[16], x1[16];
-    uint32_t i, r, j, p1_rounds;
+    pq_qs_byte_wire_t a_next[16], b_next[16];
+    pq_qs_byte_wire_t w_buf0[16], w_buf1[16];
+    uint32_t i, r, j;
 
     memset(a1_acc, 0, 16U);
     memset(a0_or_bv_acc, 0, 16U);
 
-    if (p->k_bytes == 16U) {
-        for (i = 0U; i < 16U; i++) {
-            pq_qs_wire_from_witness_byte(&k1_wires[i], i, w_full, bit_tags, is_verifier);
-            k1_wires[16U + i] = k1_wires[i];
-        }
-    } else {
-        for (i = 0U; i < 32U; i++) {
-            pq_qs_wire_from_witness_byte(&k1_wires[i], i, w_full, bit_tags, is_verifier);
-        }
+    for (i = 0U; i < 16U; i++) {
+        pq_qs_wire_from_witness_byte(&k1_wires[i], i, w_full, bit_tags, is_verifier);
+        k1_wires[16U + i] = k1_wires[i];
     }
 
-    if (!p->is_em2) {
-        pq_qs_mul_ortho128_wires(&k2_wires[0], &t_pub[0], &k1_wires[0]);
-        pq_qs_mul_ortho128_wires(&k2_wires[16], &t_pub[16], &k1_wires[16]);
-    } else {
-        for (i = 0U; i < 16U; i++) {
-            k2_wires[i] = k1_wires[16U + i];
-            pq_qs_xor_byte_wire(&k2_wires[16U + i], &k1_wires[i], &k1_wires[16U + i]);
-        }
-    }
+    pq_qs_mul_ortho128_wires(&k2_wires[0], &t_pub[0], &k1_wires[0]);
+    pq_qs_mul_ortho128_wires(&k2_wires[16], &t_pub[16], &k1_wires[16]);
 
     for (i = 0U; i < 16U; i++) {
         pq_qs_add_const_byte(&x0[i], &k1_wires[i], m_pub[i], is_verifier, delta_lane);
         pq_qs_add_const_byte(&x1[i], &k1_wires[16U + i], m_pub[16U + i], is_verifier, delta_lane);
     }
 
-    p1_rounds = p->is_em2 ? 9U : 10U;
-    for (r = 0U; r < p1_rounds; r++) {
-        pq_qs_byte_wire_t a[16], b[16], a_next[16], b_next[16];
-        pq_qs_byte_wire_t s1[16], mc[16], x2[16], t[16], imc[16], s2[16];
+    for (r = 0U; r < 10U; r++) {
+        pq_qs_byte_wire_t *a = ((r & 1U) == 0U) ? x0 : x1;
+        pq_qs_byte_wire_t *b = ((r & 1U) == 0U) ? x1 : x0;
 
-        if ((r & 1U) == 0U) {
-            memcpy(a, x0, sizeof(a));
-            memcpy(b, x1, sizeof(b));
-        } else {
-            memcpy(a, x1, sizeof(a));
-            memcpy(b, x0, sizeof(b));
-        }
         if (r < 9U) {
             uint32_t base = p->k_bytes + 32U * r;
             for (i = 0U; i < 16U; i++) {
@@ -3601,94 +3685,35 @@ static void pq_faest_eval_quicksilver_lane(
             }
         }
 
-        pq_qs_inv_shift_rows_block(s1, a_next);
+        pq_qs_inv_shift_rows_block(w_buf0, a_next);
         for (j = 0U; j < 16U; j++) {
-            pq_qs_eval_sbox_gate(&a[j], &s1[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
+            pq_qs_eval_sbox_gate(&a[j], &w_buf0[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
         }
 
-        pq_qs_mix_columns_block(mc, a_next);
+        pq_qs_mix_columns_block(w_buf0, a_next);
         for (j = 0U; j < 16U; j++) {
-            pq_qs_add_const_byte(&x2[j], &mc[j], areion_pq_rc_p1[r][j], is_verifier, delta_lane);
-            pq_qs_xor_byte_wire(&t[j], &b[j], &b_next[j]);
+            pq_qs_add_const_byte(&w_buf0[j], &w_buf0[j], areion_pq_rc_p1[r][j], is_verifier, delta_lane);
+            pq_qs_xor_byte_wire(&w_buf1[j], &b[j], &b_next[j]);
         }
-        pq_qs_inv_mix_columns_block(imc, t);
-        pq_qs_inv_shift_rows_block(s2, imc);
+        pq_qs_inv_mix_columns_block(w_buf1, w_buf1);
+        pq_qs_inv_shift_rows_block(w_buf1, w_buf1);
         for (j = 0U; j < 16U; j++) {
-            pq_qs_eval_sbox_gate(&x2[j], &s2[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
+            pq_qs_eval_sbox_gate(&w_buf0[j], &w_buf1[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
         }
 
-        if ((r & 1U) == 0U) {
-            memcpy(x0, a_next, sizeof(x0));
-            memcpy(x1, b_next, sizeof(x1));
-        } else {
-            memcpy(x1, a_next, sizeof(x1));
-            memcpy(x0, b_next, sizeof(x0));
-        }
-    }
-
-    if (p->is_em2) {
-        uint32_t base_p2 = p->k_bytes + 288U;
-        for (i = 0U; i < 16U; i++) {
-            pq_qs_wire_from_witness_byte(&x0[i], base_p2 + i, w_full, bit_tags, is_verifier);
-            pq_qs_wire_from_witness_byte(&x1[i], base_p2 + 16U + i, w_full, bit_tags, is_verifier);
-        }
-        for (r = 1U; r < 10U; r++) {
-            pq_qs_byte_wire_t a[16], b[16], a_next[16], b_next[16];
-            pq_qs_byte_wire_t s1[16], mc[16], x2[16], t[16], imc[16], s2[16];
-
-            if ((r & 1U) == 0U) {
-                memcpy(a, x0, sizeof(a));
-                memcpy(b, x1, sizeof(b));
-            } else {
-                memcpy(a, x1, sizeof(a));
-                memcpy(b, x0, sizeof(b));
-            }
-            if (r < 9U) {
-                uint32_t base = base_p2 + 32U * r;
-                for (i = 0U; i < 16U; i++) {
-                    pq_qs_wire_from_witness_byte(&a_next[i], base + i, w_full, bit_tags, is_verifier);
-                    pq_qs_wire_from_witness_byte(&b_next[i], base + 16U + i, w_full, bit_tags, is_verifier);
-                }
-            } else {
-                for (i = 0U; i < 16U; i++) {
-                    pq_qs_byte_wire_t k12_hi, k12_lo;
-                    pq_qs_xor_byte_wire(&k12_hi, &k1_wires[16U + i], &k2_wires[16U + i]);
-                    pq_qs_xor_byte_wire(&k12_lo, &k1_wires[i], &k2_wires[i]);
-                    pq_qs_add_const_byte(&a_next[i], &k12_hi, c_pub[16U + i], is_verifier, delta_lane);
-                    pq_qs_add_const_byte(&b_next[i], &k12_lo, c_pub[i], is_verifier, delta_lane);
-                }
-            }
-
-            pq_qs_inv_shift_rows_block(s1, a_next);
-            for (j = 0U; j < 16U; j++) {
-                pq_qs_eval_sbox_gate(&a[j], &s1[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
-            }
-
-            pq_qs_mix_columns_block(mc, a_next);
-            for (j = 0U; j < 16U; j++) {
-                pq_qs_add_const_byte(&x2[j], &mc[j], areion_pq_rc_p2[r][j], is_verifier, delta_lane);
-                pq_qs_xor_byte_wire(&t[j], &b[j], &b_next[j]);
-            }
-            pq_qs_inv_mix_columns_block(imc, t);
-            pq_qs_inv_shift_rows_block(s2, imc);
-            for (j = 0U; j < 16U; j++) {
-                pq_qs_eval_sbox_gate(&x2[j], &s2[j], is_verifier, delta_lane, chi, a1_acc, a0_or_bv_acc);
-            }
-
-            if ((r & 1U) == 0U) {
-                memcpy(x0, a_next, sizeof(x0));
-                memcpy(x1, b_next, sizeof(x1));
-            } else {
-                memcpy(x1, a_next, sizeof(x1));
-                memcpy(x0, b_next, sizeof(x0));
-            }
-        }
+        memcpy(a, a_next, sizeof(a_next));
+        memcpy(b, b_next, sizeof(b_next));
     }
 
     areion_pq_secure_wipe(k1_wires, sizeof(k1_wires));
     areion_pq_secure_wipe(k2_wires, sizeof(k2_wires));
     areion_pq_secure_wipe(x0, sizeof(x0));
     areion_pq_secure_wipe(x1, sizeof(x1));
+    areion_pq_secure_wipe(a_next, sizeof(a_next));
+    areion_pq_secure_wipe(b_next, sizeof(b_next));
+    areion_pq_secure_wipe(w_buf0, sizeof(w_buf0));
+    areion_pq_secure_wipe(w_buf1, sizeof(w_buf1));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_faest_fold_mask128(
@@ -3703,9 +3728,11 @@ static void pq_faest_fold_mask128(
         areion_pq_dispatch_gf128_mul_nowipe(prod, bit_tags[start_bit + m], basis);
         pq_xor16(mask, mask, prod);
     }
+    areion_pq_secure_wipe(basis, sizeof(basis));
+    areion_pq_secure_wipe(prod, sizeof(prod));
 }
 
-static void pq_faest_eval_quicksilver256(
+static AREION_PQ_NOINLINE void pq_faest_eval_quicksilver256(
     const pq_faest_params_t *p,
     const uint8_t m_pub[32], const uint8_t t_pub[32], const uint8_t c_pub[32],
     const uint8_t *w_full,
@@ -3714,23 +3741,17 @@ static void pq_faest_eval_quicksilver256(
     uint8_t a1_acc[32], uint8_t a0_or_bv_acc[32]) {
     pq_qs_byte_wire_t k1_wires0[32], k1_wires1[32], k2_wires0[32], k2_wires1[32];
     pq_qs_byte_wire_t x0_0[16], x0_1[16], x1_0[16], x1_1[16];
+    pq_qs_byte_wire_t a_next0[16], a_next1[16], b_next0[16], b_next1[16];
+    pq_qs_byte_wire_t w0_buf0[16], w0_buf1[16], w1_buf0[16], w1_buf1[16];
+    pq_qs_byte_wire_t k12_hi0, k12_lo0, k12_hi1, k12_lo1;
     uint32_t i, r, j, p1_rounds;
 
     memset(a1_acc, 0, 32U);
     memset(a0_or_bv_acc, 0, 32U);
 
-    if (p->k_bytes == 16U) {
-        for (i = 0U; i < 16U; i++) {
-            pq_qs_wire_from_witness_byte(&k1_wires0[i], i, w_full, bit_tags0, is_verifier);
-            k1_wires0[16U + i] = k1_wires0[i];
-            pq_qs_wire_from_witness_byte(&k1_wires1[i], i, w_full, bit_tags1, is_verifier);
-            k1_wires1[16U + i] = k1_wires1[i];
-        }
-    } else {
-        for (i = 0U; i < 32U; i++) {
-            pq_qs_wire_from_witness_byte(&k1_wires0[i], i, w_full, bit_tags0, is_verifier);
-            pq_qs_wire_from_witness_byte(&k1_wires1[i], i, w_full, bit_tags1, is_verifier);
-        }
+    for (i = 0U; i < 32U; i++) {
+        pq_qs_wire_from_witness_byte(&k1_wires0[i], i, w_full, bit_tags0, is_verifier);
+        pq_qs_wire_from_witness_byte(&k1_wires1[i], i, w_full, bit_tags1, is_verifier);
     }
 
     if (!p->is_em2) {
@@ -3756,23 +3777,11 @@ static void pq_faest_eval_quicksilver256(
 
     p1_rounds = p->is_em2 ? 9U : 10U;
     for (r = 0U; r < p1_rounds; r++) {
-        pq_qs_byte_wire_t a0[16], a1[16], b0[16], b1[16];
-        pq_qs_byte_wire_t a_next0[16], a_next1[16], b_next0[16], b_next1[16];
-        pq_qs_byte_wire_t s1_0[16], s1_1[16], mc0[16], mc1[16];
-        pq_qs_byte_wire_t x2_0[16], x2_1[16], t0[16], t1[16];
-        pq_qs_byte_wire_t imc0[16], imc1[16], s2_0[16], s2_1[16];
+        pq_qs_byte_wire_t *a0 = ((r & 1U) == 0U) ? x0_0 : x1_0;
+        pq_qs_byte_wire_t *b0 = ((r & 1U) == 0U) ? x1_0 : x0_0;
+        pq_qs_byte_wire_t *a1 = ((r & 1U) == 0U) ? x0_1 : x1_1;
+        pq_qs_byte_wire_t *b1 = ((r & 1U) == 0U) ? x1_1 : x0_1;
 
-        if ((r & 1U) == 0U) {
-            memcpy(a0, x0_0, sizeof(a0));
-            memcpy(a1, x0_1, sizeof(a1));
-            memcpy(b0, x1_0, sizeof(b0));
-            memcpy(b1, x1_1, sizeof(b1));
-        } else {
-            memcpy(a0, x1_0, sizeof(a0));
-            memcpy(a1, x1_1, sizeof(a1));
-            memcpy(b0, x0_0, sizeof(b0));
-            memcpy(b1, x0_1, sizeof(b1));
-        }
         if (r < 9U) {
             uint32_t base = p->k_bytes + 32U * r;
             for (i = 0U; i < 16U; i++) {
@@ -3790,43 +3799,36 @@ static void pq_faest_eval_quicksilver256(
             }
         }
 
-        pq_qs_inv_shift_rows_block(s1_0, a_next0);
-        pq_qs_inv_shift_rows_block(s1_1, a_next1);
+        pq_qs_inv_shift_rows_block(w0_buf0, a_next0);
+        pq_qs_inv_shift_rows_block(w1_buf0, a_next1);
         for (j = 0U; j < 16U; j++) {
             pq_qs_eval_sbox_gate256(
-                &a0[j], &a1[j], &s1_0[j], &s1_1[j],
+                &a0[j], &a1[j], &w0_buf0[j], &w1_buf0[j],
                 is_verifier, delta, chi, a1_acc, a0_or_bv_acc);
         }
 
-        pq_qs_mix_columns_block(mc0, a_next0);
-        pq_qs_mix_columns_block(mc1, a_next1);
+        pq_qs_mix_columns_block(w0_buf0, a_next0);
+        pq_qs_mix_columns_block(w1_buf0, a_next1);
         for (j = 0U; j < 16U; j++) {
-            pq_qs_add_const_byte(&x2_0[j], &mc0[j], areion_pq_rc_p1[r][j], is_verifier, &delta[0]);
-            pq_qs_add_const_byte(&x2_1[j], &mc1[j], areion_pq_rc_p1[r][j], is_verifier, &delta[16]);
-            pq_qs_xor_byte_wire(&t0[j], &b0[j], &b_next0[j]);
-            pq_qs_xor_byte_wire(&t1[j], &b1[j], &b_next1[j]);
+            pq_qs_add_const_byte(&w0_buf0[j], &w0_buf0[j], areion_pq_rc_p1[r][j], is_verifier, &delta[0]);
+            pq_qs_add_const_byte(&w1_buf0[j], &w1_buf0[j], areion_pq_rc_p1[r][j], is_verifier, &delta[16]);
+            pq_qs_xor_byte_wire(&w0_buf1[j], &b0[j], &b_next0[j]);
+            pq_qs_xor_byte_wire(&w1_buf1[j], &b1[j], &b_next1[j]);
         }
-        pq_qs_inv_mix_columns_block(imc0, t0);
-        pq_qs_inv_mix_columns_block(imc1, t1);
-        pq_qs_inv_shift_rows_block(s2_0, imc0);
-        pq_qs_inv_shift_rows_block(s2_1, imc1);
+        pq_qs_inv_mix_columns_block(w0_buf1, w0_buf1);
+        pq_qs_inv_mix_columns_block(w1_buf1, w1_buf1);
+        pq_qs_inv_shift_rows_block(w0_buf1, w0_buf1);
+        pq_qs_inv_shift_rows_block(w1_buf1, w1_buf1);
         for (j = 0U; j < 16U; j++) {
             pq_qs_eval_sbox_gate256(
-                &x2_0[j], &x2_1[j], &s2_0[j], &s2_1[j],
+                &w0_buf0[j], &w1_buf0[j], &w0_buf1[j], &w1_buf1[j],
                 is_verifier, delta, chi, a1_acc, a0_or_bv_acc);
         }
 
-        if ((r & 1U) == 0U) {
-            memcpy(x0_0, a_next0, sizeof(x0_0));
-            memcpy(x0_1, a_next1, sizeof(x0_1));
-            memcpy(x1_0, b_next0, sizeof(x1_0));
-            memcpy(x1_1, b_next1, sizeof(x1_1));
-        } else {
-            memcpy(x1_0, a_next0, sizeof(x1_0));
-            memcpy(x1_1, a_next1, sizeof(x1_1));
-            memcpy(x0_0, b_next0, sizeof(x0_0));
-            memcpy(x0_1, b_next1, sizeof(x0_1));
-        }
+        memcpy(a0, a_next0, sizeof(a_next0));
+        memcpy(b0, b_next0, sizeof(b_next0));
+        memcpy(a1, a_next1, sizeof(a_next1));
+        memcpy(b1, b_next1, sizeof(b_next1));
     }
 
     if (p->is_em2) {
@@ -3838,23 +3840,11 @@ static void pq_faest_eval_quicksilver256(
             pq_qs_wire_from_witness_byte(&x1_1[i], base_p2 + 16U + i, w_full, bit_tags1, is_verifier);
         }
         for (r = 1U; r < 10U; r++) {
-            pq_qs_byte_wire_t a0[16], a1[16], b0[16], b1[16];
-            pq_qs_byte_wire_t a_next0[16], a_next1[16], b_next0[16], b_next1[16];
-            pq_qs_byte_wire_t s1_0[16], s1_1[16], mc0[16], mc1[16];
-            pq_qs_byte_wire_t x2_0[16], x2_1[16], t0[16], t1[16];
-            pq_qs_byte_wire_t imc0[16], imc1[16], s2_0[16], s2_1[16];
+            pq_qs_byte_wire_t *a0 = ((r & 1U) == 0U) ? x0_0 : x1_0;
+            pq_qs_byte_wire_t *b0 = ((r & 1U) == 0U) ? x1_0 : x0_0;
+            pq_qs_byte_wire_t *a1 = ((r & 1U) == 0U) ? x0_1 : x1_1;
+            pq_qs_byte_wire_t *b1 = ((r & 1U) == 0U) ? x1_1 : x0_1;
 
-            if ((r & 1U) == 0U) {
-                memcpy(a0, x0_0, sizeof(a0));
-                memcpy(a1, x0_1, sizeof(a1));
-                memcpy(b0, x1_0, sizeof(b0));
-                memcpy(b1, x1_1, sizeof(b1));
-            } else {
-                memcpy(a0, x1_0, sizeof(a0));
-                memcpy(a1, x1_1, sizeof(a1));
-                memcpy(b0, x0_0, sizeof(b0));
-                memcpy(b1, x0_1, sizeof(b1));
-            }
             if (r < 9U) {
                 uint32_t base = base_p2 + 32U * r;
                 for (i = 0U; i < 16U; i++) {
@@ -3865,7 +3855,6 @@ static void pq_faest_eval_quicksilver256(
                 }
             } else {
                 for (i = 0U; i < 16U; i++) {
-                    pq_qs_byte_wire_t k12_hi0, k12_lo0, k12_hi1, k12_lo1;
                     pq_qs_xor_byte_wire(&k12_hi0, &k1_wires0[16U + i], &k2_wires0[16U + i]);
                     pq_qs_xor_byte_wire(&k12_lo0, &k1_wires0[i], &k2_wires0[i]);
                     pq_qs_add_const_byte(&a_next0[i], &k12_hi0, c_pub[16U + i], is_verifier, &delta[0]);
@@ -3878,44 +3867,41 @@ static void pq_faest_eval_quicksilver256(
                 }
             }
 
-            pq_qs_inv_shift_rows_block(s1_0, a_next0);
-            pq_qs_inv_shift_rows_block(s1_1, a_next1);
+            pq_qs_inv_shift_rows_block(w0_buf0, a_next0);
+            pq_qs_inv_shift_rows_block(w1_buf0, a_next1);
             for (j = 0U; j < 16U; j++) {
                 pq_qs_eval_sbox_gate256(
-                    &a0[j], &a1[j], &s1_0[j], &s1_1[j],
+                    &a0[j], &a1[j], &w0_buf0[j], &w1_buf0[j],
                     is_verifier, delta, chi, a1_acc, a0_or_bv_acc);
             }
 
-            pq_qs_mix_columns_block(mc0, a_next0);
-            pq_qs_mix_columns_block(mc1, a_next1);
+            pq_qs_mix_columns_block(w0_buf0, a_next0);
+            pq_qs_mix_columns_block(w1_buf0, a_next1);
             for (j = 0U; j < 16U; j++) {
-                pq_qs_add_const_byte(&x2_0[j], &mc0[j], areion_pq_rc_p2[r][j], is_verifier, &delta[0]);
-                pq_qs_add_const_byte(&x2_1[j], &mc1[j], areion_pq_rc_p2[r][j], is_verifier, &delta[16]);
-                pq_qs_xor_byte_wire(&t0[j], &b0[j], &b_next0[j]);
-                pq_qs_xor_byte_wire(&t1[j], &b1[j], &b_next1[j]);
+                pq_qs_add_const_byte(&w0_buf0[j], &w0_buf0[j], areion_pq_rc_p2[r][j], is_verifier, &delta[0]);
+                pq_qs_add_const_byte(&w1_buf0[j], &w1_buf0[j], areion_pq_rc_p2[r][j], is_verifier, &delta[16]);
+                pq_qs_xor_byte_wire(&w0_buf1[j], &b0[j], &b_next0[j]);
+                pq_qs_xor_byte_wire(&w1_buf1[j], &b1[j], &b_next1[j]);
             }
-            pq_qs_inv_mix_columns_block(imc0, t0);
-            pq_qs_inv_mix_columns_block(imc1, t1);
-            pq_qs_inv_shift_rows_block(s2_0, imc0);
-            pq_qs_inv_shift_rows_block(s2_1, imc1);
+            pq_qs_inv_mix_columns_block(w0_buf1, w0_buf1);
+            pq_qs_inv_mix_columns_block(w1_buf1, w1_buf1);
+            pq_qs_inv_shift_rows_block(w0_buf1, w0_buf1);
+            pq_qs_inv_shift_rows_block(w1_buf1, w1_buf1);
             for (j = 0U; j < 16U; j++) {
                 pq_qs_eval_sbox_gate256(
-                    &x2_0[j], &x2_1[j], &s2_0[j], &s2_1[j],
+                    &w0_buf0[j], &w1_buf0[j], &w0_buf1[j], &w1_buf1[j],
                     is_verifier, delta, chi, a1_acc, a0_or_bv_acc);
             }
 
-            if ((r & 1U) == 0U) {
-                memcpy(x0_0, a_next0, sizeof(x0_0));
-                memcpy(x0_1, a_next1, sizeof(x0_1));
-                memcpy(x1_0, b_next0, sizeof(x1_0));
-                memcpy(x1_1, b_next1, sizeof(x1_1));
-            } else {
-                memcpy(x1_0, a_next0, sizeof(x1_0));
-                memcpy(x1_1, a_next1, sizeof(x1_1));
-                memcpy(x0_0, b_next0, sizeof(x0_0));
-                memcpy(x0_1, b_next1, sizeof(x0_1));
-            }
+            memcpy(a0, a_next0, sizeof(a_next0));
+            memcpy(b0, b_next0, sizeof(b_next0));
+            memcpy(a1, a_next1, sizeof(a_next1));
+            memcpy(b1, b_next1, sizeof(b_next1));
         }
+        areion_pq_secure_wipe(&k12_hi0, sizeof(k12_hi0));
+        areion_pq_secure_wipe(&k12_lo0, sizeof(k12_lo0));
+        areion_pq_secure_wipe(&k12_hi1, sizeof(k12_hi1));
+        areion_pq_secure_wipe(&k12_lo1, sizeof(k12_lo1));
     }
 
     areion_pq_secure_wipe(k1_wires0, sizeof(k1_wires0));
@@ -3926,6 +3912,15 @@ static void pq_faest_eval_quicksilver256(
     areion_pq_secure_wipe(x0_1, sizeof(x0_1));
     areion_pq_secure_wipe(x1_0, sizeof(x1_0));
     areion_pq_secure_wipe(x1_1, sizeof(x1_1));
+    areion_pq_secure_wipe(a_next0, sizeof(a_next0));
+    areion_pq_secure_wipe(a_next1, sizeof(a_next1));
+    areion_pq_secure_wipe(b_next0, sizeof(b_next0));
+    areion_pq_secure_wipe(b_next1, sizeof(b_next1));
+    areion_pq_secure_wipe(w0_buf0, sizeof(w0_buf0));
+    areion_pq_secure_wipe(w0_buf1, sizeof(w0_buf1));
+    areion_pq_secure_wipe(w1_buf0, sizeof(w1_buf0));
+    areion_pq_secure_wipe(w1_buf1, sizeof(w1_buf1));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_faest_fold_mask256(
@@ -3944,51 +3939,87 @@ static void pq_faest_fold_mask256(
         pq_gf256_field_mul_body(prod, tag, basis);
         pq_xor32(mask, mask, prod);
     }
+    areion_pq_secure_wipe(basis, sizeof(basis));
     areion_pq_secure_wipe(tag, sizeof(tag));
     areion_pq_secure_wipe(prod, sizeof(prod));
 }
 
-static void pq_faest_transpose_tags128(
-    uint8_t bit_tags[][16], const uint8_t rows[][640],
-    uint32_t row_offset, uint32_t l_ext) {
-    uint32_t k, i;
-    memset(bit_tags, 0, (size_t)(8U * l_ext) * 16U);
-    for (k = 0U; k < 128U; k++) {
-        const uint8_t *row = rows[row_offset + k];
-        uint32_t k_byte = k >> 3U;
-        uint32_t k_bit = k & 7U;
-        for (i = 0U; i < l_ext; i++) {
-            uint32_t rb = (uint32_t)row[i];
-            uint32_t base = i << 3U;
-            bit_tags[base + 0U][k_byte] |= (uint8_t)((rb & 1U) << k_bit);
-            bit_tags[base + 1U][k_byte] |= (uint8_t)(((rb >> 1U) & 1U) << k_bit);
-            bit_tags[base + 2U][k_byte] |= (uint8_t)(((rb >> 2U) & 1U) << k_bit);
-            bit_tags[base + 3U][k_byte] |= (uint8_t)(((rb >> 3U) & 1U) << k_bit);
-            bit_tags[base + 4U][k_byte] |= (uint8_t)(((rb >> 4U) & 1U) << k_bit);
-            bit_tags[base + 5U][k_byte] |= (uint8_t)(((rb >> 5U) & 1U) << k_bit);
-            bit_tags[base + 6U][k_byte] |= (uint8_t)(((rb >> 6U) & 1U) << k_bit);
-            bit_tags[base + 7U][k_byte] |= (uint8_t)(((rb >> 7U) & 1U) << k_bit);
+/*
+ * Transposes a 128 x l_ext row matrix located at &arena[16384] into an
+ * (8 * l_ext) x 16 bit_tags matrix at &arena[0] in-place in 128-column chunks,
+ * using the 16384-byte dead prefix ahead of the active row window without
+ * allocating a second 40..80 KiB matrix on the stack.
+ */
+static void pq_faest_transpose_arena128(uint8_t *arena, uint32_t l_ext) {
+    uint32_t col_done = 0U;
+    uint32_t src_off = 16384U;
+    uint32_t rem = l_ext;
+
+    while (rem > 0U) {
+        uint32_t chunk = (rem > 128U) ? 128U : rem;
+        uint32_t new_rem = rem - chunk;
+        uint8_t (*dst_tags)[16] = (uint8_t (*)[16])(void *)&arena[(size_t)128U * (size_t)col_done];
+        uint32_t k, c;
+
+        memset(dst_tags, 0, (size_t)128U * (size_t)chunk);
+        for (k = 0U; k < 128U; k++) {
+            const uint8_t *row = &arena[(size_t)src_off + (size_t)k * (size_t)rem];
+            uint32_t k_byte = k >> 3U;
+            uint32_t k_bit = k & 7U;
+            for (c = 0U; c < chunk; c++) {
+                uint32_t rb = (uint32_t)row[c];
+                uint32_t base = c << 3U;
+                dst_tags[base + 0U][k_byte] |= (uint8_t)((rb & 1U) << k_bit);
+                dst_tags[base + 1U][k_byte] |= (uint8_t)(((rb >> 1U) & 1U) << k_bit);
+                dst_tags[base + 2U][k_byte] |= (uint8_t)(((rb >> 2U) & 1U) << k_bit);
+                dst_tags[base + 3U][k_byte] |= (uint8_t)(((rb >> 3U) & 1U) << k_bit);
+                dst_tags[base + 4U][k_byte] |= (uint8_t)(((rb >> 4U) & 1U) << k_bit);
+                dst_tags[base + 5U][k_byte] |= (uint8_t)(((rb >> 5U) & 1U) << k_bit);
+                dst_tags[base + 6U][k_byte] |= (uint8_t)(((rb >> 6U) & 1U) << k_bit);
+                dst_tags[base + 7U][k_byte] |= (uint8_t)(((rb >> 7U) & 1U) << k_bit);
+            }
         }
+
+        if (new_rem > 0U) {
+            uint32_t next_off = src_off + 16384U;
+            uint32_t rev;
+            for (rev = 128U; rev > 0U; rev--) {
+                uint32_t rk = rev - 1U;
+                const uint8_t *old_tail = &arena[(size_t)src_off + (size_t)rk * (size_t)rem + (size_t)chunk];
+                uint8_t *new_row = &arena[(size_t)next_off + (size_t)rk * (size_t)new_rem];
+                memmove(new_row, old_tail, (size_t)new_rem);
+            }
+        }
+
+        src_off += 16384U;
+        col_done += chunk;
+        rem = new_rem;
     }
 }
 
-static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
+#define PQ_FAEST_ARENA128_BYTES (16384U + 128U * 320U)
+#define PQ_FAEST_ARENA256_BYTES (32768U + 256U * 640U)
+
+static AREION_PQ_NOINLINE void pq_faest_sign_core_impl(
     const pq_faest_params_t *p, uint8_t *sig_out,
     const uint8_t *sk, size_t sk_len,
     const uint8_t *msg, size_t msg_len,
-    const uint8_t *opt_rand) {
+    const uint8_t *opt_rand,
+    uint8_t *arena) {
     uint8_t k32[32], p_seed[32], c_pub[32], pk_bytes[64], t_pub[32], m_pub[32];
     uint8_t w_full[608], k2[32], c_unused[32];
     uint8_t opt_local[32];
     uint8_t root_buf[32 + 32 * 32], salt[32];
-    uint8_t u0[640], c_trees[32][640], q_rows[256][640], h_trees[32][32];
-    uint8_t cur_nodes[1024 * 32], next_nodes[1024 * 32], com_concat[1024 * 32];
+    uint8_t u0[640], h_trees[32][32];
     uint8_t row_j[640], ut[640], d_ext[640], chi[32];
-    uint8_t bit_tags0[8 * 640][16], bit_tags1[8 * 640][16];
     uint8_t zero_delta[32], qs_u[32], w_poly[32], delta_in[96], delta[32];
+    uint8_t path_node[32], c0[32], c1[32];
     pq_iov_t seed_iov[3], fs_iov[6];
+    size_t nodes_bytes = (size_t)1024U * (size_t)p->lambda;
+    uint8_t *cur_nodes = &arena[0];
+    uint8_t *q_rows_base = &arena[nodes_bytes];
     size_t pk_len, off, com_off, end_off;
-    uint32_t bit_off, t, lvl, idx, j, b, i;
+    uint32_t bit_off, t, lvl, rev, j, b, i;
 
     if (p->k_bytes == 16U) {
         pq_pad32(k32, &sk[0], 16U);
@@ -4036,8 +4067,7 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
     memcpy(&sig_out[0], salt, 32U);
 
     memset(u0, 0, sizeof(u0));
-    memset(c_trees, 0, sizeof(c_trees));
-    memset(q_rows, 0, sizeof(q_rows));
+    memset(q_rows_base, 0, (size_t)(8U * p->lambda) * (size_t)p->l_ext);
     memset(h_trees, 0, sizeof(h_trees));
 
     bit_off = 0U;
@@ -4048,26 +4078,29 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
         memcpy(cur_nodes, &root_buf[32U + t * p->lambda], (size_t)p->lambda);
         for (lvl = 0U; lvl < dt; lvl++) {
             uint32_t num_nodes = 1U << lvl;
-            for (idx = 0U; idx < num_nodes; idx++) {
+            for (rev = num_nodes; rev > 0U; rev--) {
+                uint32_t idx = rev - 1U;
                 pq_faest_expand_node(
                     p->lambda, salt, t, lvl, idx,
                     &cur_nodes[(size_t)idx * (size_t)p->lambda],
-                    &next_nodes[(size_t)(2U * idx) * (size_t)p->lambda],
-                    &next_nodes[(size_t)(2U * idx + 1U) * (size_t)p->lambda]);
+                    c0, c1);
+                memcpy(&cur_nodes[(size_t)(2U * idx) * (size_t)p->lambda], c0, (size_t)p->lambda);
+                memcpy(&cur_nodes[(size_t)(2U * idx + 1U) * (size_t)p->lambda], c1, (size_t)p->lambda);
             }
-            memcpy(cur_nodes, next_nodes, (size_t)(2U * num_nodes) * (size_t)p->lambda);
         }
 
         memset(ut, 0, sizeof(ut));
         for (j = 0U; j < nt; j++) {
+            uint8_t *com_slot = (t < p->tau - 1U) ? &cur_nodes[(size_t)j * (size_t)p->lambda] : NULL;
             pq_faest_expand_leaf(
                 p->lambda, p->l_ext, salt, t, j,
                 &cur_nodes[(size_t)j * (size_t)p->lambda],
-                row_j, &com_concat[(size_t)j * (size_t)p->lambda]);
+                row_j, com_slot);
             areion_pq_dispatch_vole_xor_row_nowipe(ut, row_j, (size_t)p->l_ext);
             for (b = 0U; b < dt; b++) {
                 if (((j >> b) & 1U) != 0U) {
-                    areion_pq_dispatch_vole_xor_row_nowipe(q_rows[bit_off + b], row_j, (size_t)p->l_ext);
+                    uint8_t *q_row = &q_rows_base[(size_t)(bit_off + b) * (size_t)p->l_ext];
+                    areion_pq_dispatch_vole_xor_row_nowipe(q_row, row_j, (size_t)p->l_ext);
                 }
             }
         }
@@ -4075,14 +4108,15 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
         if (t < p->tau - 1U) {
             pq_kdf_expand_body(
                 h_trees[t], 32U,
-                com_concat, (size_t)nt * (size_t)p->lambda,
+                cur_nodes, (size_t)nt * (size_t)p->lambda,
                 salt, 32U);
         }
         if (t == 0U) {
             memcpy(u0, ut, (size_t)p->l_ext);
         } else {
+            uint8_t *ct_dst = &sig_out[32U + (size_t)t * (size_t)p->l_ext];
             for (i = 0U; i < p->l_ext; i++) {
-                c_trees[t][i] = (uint8_t)(u0[i] ^ ut[i]);
+                ct_dst[i] = (uint8_t)(u0[i] ^ ut[i]);
             }
         }
         bit_off += dt;
@@ -4093,12 +4127,7 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
         d_ext[i] = (uint8_t)(w_full[i] ^ u0[i]);
     }
 
-    /* Pack c_1 .. c_{tau-1} into sig_out[32 + l_ext : 32 + tau * l_ext] first so we can stream it into chi. */
-    off = 32U + (size_t)p->l_ext;
-    for (t = 1U; t < p->tau; t++) {
-        memcpy(&sig_out[off], c_trees[t], (size_t)p->l_ext);
-        off += (size_t)p->l_ext;
-    }
+    off = 32U + (size_t)p->tau * (size_t)p->l_ext;
 
     fs_iov[0].ptr = pk_bytes;
     fs_iov[0].len = pk_len;
@@ -4124,11 +4153,13 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
 
     if (p->lambda == 16U) {
         uint8_t a1_acc[16], a0_acc[16], q_mask[16];
-        pq_faest_transpose_tags128(bit_tags0, (const uint8_t (*)[640])q_rows, 0U, p->l_ext);
+        const uint8_t (*bit_tags0)[16];
+        pq_faest_transpose_arena128(arena, p->l_ext);
+        bit_tags0 = (const uint8_t (*)[16])(void *)&arena[0];
         pq_faest_eval_quicksilver_lane(
             p, m_pub, t_pub, c_pub, w_full,
-            (const uint8_t (*)[16])bit_tags0, 0, zero_delta, chi, a1_acc, a0_acc);
-        pq_faest_fold_mask128(q_mask, (const uint8_t (*)[16])bit_tags0, 8U * p->l_bytes);
+            bit_tags0, 0, zero_delta, chi, a1_acc, a0_acc);
+        pq_faest_fold_mask128(q_mask, bit_tags0, 8U * p->l_bytes);
         for (i = 0U; i < 16U; i++) {
             uint8_t u_mask_byte = u0[p->l_bytes + i];
             qs_u[i] = (uint8_t)(a1_acc[i] ^ u_mask_byte);
@@ -4140,14 +4171,19 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
         areion_pq_secure_wipe(q_mask, sizeof(q_mask));
     } else {
         uint8_t a1_acc[32], a0_acc[32], q_mask[32];
-        pq_faest_transpose_tags128(bit_tags0, (const uint8_t (*)[640])q_rows, 0U, p->l_ext);
-        pq_faest_transpose_tags128(bit_tags1, (const uint8_t (*)[640])q_rows, 128U, p->l_ext);
+        size_t lane_bytes = (size_t)128U * (size_t)p->l_ext;
+        const uint8_t (*bit_tags0)[16];
+        const uint8_t (*bit_tags1)[16];
+        pq_faest_transpose_arena128(&arena[16384], p->l_ext);
+        pq_faest_transpose_arena128(&arena[16384U + lane_bytes], p->l_ext);
+        bit_tags0 = (const uint8_t (*)[16])(void *)&arena[16384];
+        bit_tags1 = (const uint8_t (*)[16])(void *)&arena[16384U + lane_bytes];
         pq_faest_eval_quicksilver256(
             p, m_pub, t_pub, c_pub, w_full,
-            (const uint8_t (*)[16])bit_tags0, (const uint8_t (*)[16])bit_tags1,
+            bit_tags0, bit_tags1,
             0, zero_delta, chi, a1_acc, a0_acc);
         pq_faest_fold_mask256(
-            q_mask, (const uint8_t (*)[16])bit_tags0, (const uint8_t (*)[16])bit_tags1,
+            q_mask, bit_tags0, bit_tags1,
             8U * p->l_bytes);
         for (i = 0U; i < 32U; i++) {
             uint8_t u_mask_byte = u0[p->l_bytes + i];
@@ -4158,7 +4194,6 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
         areion_pq_secure_wipe(a1_acc, sizeof(a1_acc));
         areion_pq_secure_wipe(a0_acc, sizeof(a0_acc));
         areion_pq_secure_wipe(q_mask, sizeof(q_mask));
-        areion_pq_secure_wipe(bit_tags1, sizeof(bit_tags1));
     }
 
     memcpy(&sig_out[32], d_ext, (size_t)p->l_ext);
@@ -4173,46 +4208,40 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
 
     com_off = off + (size_t)(8U * p->lambda) * (size_t)p->lambda;
     bit_off = 0U;
-    {
-        uint8_t path_node[32], c0[32], c1[32];
-        for (t = 0U; t < p->tau; t++) {
-            uint32_t dt = p->depths[t];
-            uint32_t delta_t = 0U;
+    for (t = 0U; t < p->tau; t++) {
+        uint32_t dt = p->depths[t];
+        uint32_t delta_t = 0U;
 
-            for (b = 0U; b < dt; b++) {
-                uint32_t g_bit = bit_off + b;
-                if ((((uint32_t)delta[g_bit >> 3U] >> (g_bit & 7U)) & 1U) != 0U) {
-                    delta_t |= 1U << b;
-                }
+        for (b = 0U; b < dt; b++) {
+            uint32_t g_bit = bit_off + b;
+            if ((((uint32_t)delta[g_bit >> 3U] >> (g_bit & 7U)) & 1U) != 0U) {
+                delta_t |= 1U << b;
             }
-
-            memcpy(path_node, &root_buf[32U + t * p->lambda], (size_t)p->lambda);
-            for (lvl = 0U; lvl < dt; lvl++) {
-                uint32_t parent_idx = delta_t >> (dt - lvl);
-                uint32_t bit = (delta_t >> (dt - 1U - lvl)) & 1U;
-                pq_faest_expand_node(p->lambda, salt, t, lvl, parent_idx, path_node, c0, c1);
-                if (bit == 0U) {
-                    memcpy(&sig_out[off], c1, (size_t)p->lambda);
-                    memcpy(path_node, c0, (size_t)p->lambda);
-                } else {
-                    memcpy(&sig_out[off], c0, (size_t)p->lambda);
-                    memcpy(path_node, c1, (size_t)p->lambda);
-                }
-                off += (size_t)p->lambda;
-            }
-
-            if (t < p->tau - 1U) {
-                pq_faest_expand_leaf(
-                    p->lambda, p->l_ext, salt, t, delta_t, path_node,
-                    NULL, &sig_out[com_off + (size_t)t * (size_t)p->lambda]);
-            } else {
-                memcpy(&sig_out[com_off + (size_t)t * (size_t)p->lambda], delta, (size_t)p->lambda);
-            }
-            bit_off += dt;
         }
-        areion_pq_secure_wipe(path_node, sizeof(path_node));
-        areion_pq_secure_wipe(c0, sizeof(c0));
-        areion_pq_secure_wipe(c1, sizeof(c1));
+
+        memcpy(path_node, &root_buf[32U + t * p->lambda], (size_t)p->lambda);
+        for (lvl = 0U; lvl < dt; lvl++) {
+            uint32_t parent_idx = delta_t >> (dt - lvl);
+            uint32_t bit = (delta_t >> (dt - 1U - lvl)) & 1U;
+            pq_faest_expand_node(p->lambda, salt, t, lvl, parent_idx, path_node, c0, c1);
+            if (bit == 0U) {
+                memcpy(&sig_out[off], c1, (size_t)p->lambda);
+                memcpy(path_node, c0, (size_t)p->lambda);
+            } else {
+                memcpy(&sig_out[off], c0, (size_t)p->lambda);
+                memcpy(path_node, c1, (size_t)p->lambda);
+            }
+            off += (size_t)p->lambda;
+        }
+
+        if (t < p->tau - 1U) {
+            pq_faest_expand_leaf(
+                p->lambda, p->l_ext, salt, t, delta_t, path_node,
+                NULL, &sig_out[com_off + (size_t)t * (size_t)p->lambda]);
+        } else {
+            memcpy(&sig_out[com_off + (size_t)t * (size_t)p->lambda], delta, (size_t)p->lambda);
+        }
+        bit_off += dt;
     }
 
     end_off = com_off + (size_t)p->tau * (size_t)p->lambda;
@@ -4223,6 +4252,9 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
             salt, 32U);
     }
 
+    areion_pq_secure_wipe(path_node, sizeof(path_node));
+    areion_pq_secure_wipe(c0, sizeof(c0));
+    areion_pq_secure_wipe(c1, sizeof(c1));
     areion_pq_secure_wipe(k32, sizeof(k32));
     areion_pq_secure_wipe(p_seed, sizeof(p_seed));
     areion_pq_secure_wipe(c_pub, sizeof(c_pub));
@@ -4236,23 +4268,40 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_body(
     areion_pq_secure_wipe(root_buf, sizeof(root_buf));
     areion_pq_secure_wipe(salt, sizeof(salt));
     areion_pq_secure_wipe(u0, sizeof(u0));
-    areion_pq_secure_wipe(c_trees, sizeof(c_trees));
-    areion_pq_secure_wipe(q_rows, sizeof(q_rows));
     areion_pq_secure_wipe(h_trees, sizeof(h_trees));
-    areion_pq_secure_wipe(cur_nodes, sizeof(cur_nodes));
-    areion_pq_secure_wipe(next_nodes, sizeof(next_nodes));
-    areion_pq_secure_wipe(com_concat, sizeof(com_concat));
     areion_pq_secure_wipe(row_j, sizeof(row_j));
     areion_pq_secure_wipe(ut, sizeof(ut));
     areion_pq_secure_wipe(d_ext, sizeof(d_ext));
     areion_pq_secure_wipe(chi, sizeof(chi));
-    areion_pq_secure_wipe(bit_tags0, sizeof(bit_tags0));
     areion_pq_secure_wipe(qs_u, sizeof(qs_u));
     areion_pq_secure_wipe(w_poly, sizeof(w_poly));
     areion_pq_secure_wipe(delta_in, sizeof(delta_in));
     areion_pq_secure_wipe(delta, sizeof(delta));
     areion_pq_secure_wipe(seed_iov, sizeof(seed_iov));
     areion_pq_secure_wipe(fs_iov, sizeof(fs_iov));
+    areion_pq_wipe_software_stack();
+}
+
+static AREION_PQ_NOINLINE void pq_faest_sign_core_128(
+    const pq_faest_params_t *p, uint8_t *sig_out,
+    const uint8_t *sk, size_t sk_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *opt_rand) {
+    uint8_t arena[PQ_FAEST_ARENA128_BYTES];
+    pq_faest_sign_core_impl(p, sig_out, sk, sk_len, msg, msg_len, opt_rand, arena);
+    areion_pq_secure_wipe(arena, sizeof(arena));
+    areion_pq_wipe_software_stack();
+}
+
+static AREION_PQ_NOINLINE void pq_faest_sign_core_256(
+    const pq_faest_params_t *p, uint8_t *sig_out,
+    const uint8_t *sk, size_t sk_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *opt_rand) {
+    uint8_t arena[PQ_FAEST_ARENA256_BYTES];
+    pq_faest_sign_core_impl(p, sig_out, sk, sk_len, msg, msg_len, opt_rand, arena);
+    areion_pq_secure_wipe(arena, sizeof(arena));
+    areion_pq_wipe_software_stack();
 }
 
 static void pq_faest_sign_core(
@@ -4260,25 +4309,31 @@ static void pq_faest_sign_core(
     const uint8_t *sk, size_t sk_len,
     const uint8_t *msg, size_t msg_len,
     const uint8_t *opt_rand) {
-    pq_faest_sign_core_body(p, sig_out, sk, sk_len, msg, msg_len, opt_rand);
+    if (p->lambda == 16U) {
+        pq_faest_sign_core_128(p, sig_out, sk, sk_len, msg, msg_len, opt_rand);
+    } else {
+        pq_faest_sign_core_256(p, sig_out, sk, sk_len, msg, msg_len, opt_rand);
+    }
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
 }
 
-static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
+static AREION_PQ_NOINLINE int pq_faest_verify_core_impl(
     const pq_faest_params_t *p,
     const uint8_t *pk, size_t pk_len,
     const uint8_t *msg, size_t msg_len,
-    const uint8_t *sig) {
+    const uint8_t *sig,
+    uint8_t *arena) {
     uint8_t p_seed[32], c_pub[32], t_pub[32], m_pub[32], salt[32];
     const uint8_t *d_ext, *d_witness, *qs_u, *delta_sig;
     size_t c_off, sib_off, com_off, cur_sib_off, end_off;
-    uint8_t v_rows[256][640], h_trees[32][32];
-    uint8_t cur_nodes[1024 * 32], next_nodes[1024 * 32], com_concat[1024 * 32], row_j[640];
+    size_t nodes_bytes = (size_t)1024U * (size_t)p->lambda;
+    uint8_t *cur_nodes = &arena[0];
+    uint8_t *v_rows_base = &arena[nodes_bytes];
+    uint8_t h_trees[32][32], row_j[640], c0[32], c1[32];
     uint8_t chi[32], w_verif[32], delta_in[96], delta_prime[32];
-    uint8_t bit_tags0[8 * 640][16], bit_tags1[8 * 640][16];
     pq_iov_t fs_iov[6];
-    uint32_t bit_off, t, lvl, idx, j, b, i;
+    uint32_t bit_off, t, lvl, rev, j, b, i;
     int ok;
 
     if (p->k_bytes == 16U) {
@@ -4300,7 +4355,7 @@ static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
     com_off = sib_off + (size_t)(8U * p->lambda) * (size_t)p->lambda;
     delta_sig = &sig[com_off + (size_t)(p->tau - 1U) * (size_t)p->lambda];
 
-    memset(v_rows, 0, sizeof(v_rows));
+    memset(v_rows_base, 0, (size_t)(8U * p->lambda) * (size_t)p->l_ext);
     memset(h_trees, 0, sizeof(h_trees));
     cur_sib_off = sib_off;
     bit_off = 0U;
@@ -4323,29 +4378,32 @@ static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
             uint32_t prefix = delta_t >> (dt - 1U - lvl);
             uint32_t sib_idx = prefix ^ 1U;
 
-            for (idx = 0U; idx < num_nodes; idx++) {
+            for (rev = num_nodes; rev > 0U; rev--) {
+                uint32_t idx = rev - 1U;
                 if (idx == missing_parent) {
                     continue;
                 }
                 pq_faest_expand_node(
                     p->lambda, salt, t, lvl, idx,
                     &cur_nodes[(size_t)idx * (size_t)p->lambda],
-                    &next_nodes[(size_t)(2U * idx) * (size_t)p->lambda],
-                    &next_nodes[(size_t)(2U * idx + 1U) * (size_t)p->lambda]);
+                    c0, c1);
+                memcpy(&cur_nodes[(size_t)(2U * idx) * (size_t)p->lambda], c0, (size_t)p->lambda);
+                memcpy(&cur_nodes[(size_t)(2U * idx + 1U) * (size_t)p->lambda], c1, (size_t)p->lambda);
             }
+            memset(&cur_nodes[(size_t)prefix * (size_t)p->lambda], 0, (size_t)p->lambda);
             memcpy(
-                &next_nodes[(size_t)sib_idx * (size_t)p->lambda],
+                &cur_nodes[(size_t)sib_idx * (size_t)p->lambda],
                 &sig[cur_sib_off], (size_t)p->lambda);
             cur_sib_off += (size_t)p->lambda;
-            memcpy(cur_nodes, next_nodes, (size_t)(2U * num_nodes) * (size_t)p->lambda);
         }
 
         for (j = 0U; j < nt; j++) {
             uint32_t diff;
+            uint8_t *com_slot = (t < p->tau - 1U) ? &cur_nodes[(size_t)j * (size_t)p->lambda] : NULL;
             if (j == delta_t) {
-                if (t < p->tau - 1U) {
+                if (com_slot != NULL) {
                     memcpy(
-                        &com_concat[(size_t)j * (size_t)p->lambda],
+                        com_slot,
                         &sig[com_off + (size_t)t * (size_t)p->lambda],
                         (size_t)p->lambda);
                 }
@@ -4354,29 +4412,31 @@ static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
             pq_faest_expand_leaf(
                 p->lambda, p->l_ext, salt, t, j,
                 &cur_nodes[(size_t)j * (size_t)p->lambda],
-                row_j, &com_concat[(size_t)j * (size_t)p->lambda]);
+                row_j, com_slot);
             diff = j ^ delta_t;
             for (b = 0U; b < dt; b++) {
                 if (((diff >> b) & 1U) != 0U) {
-                    areion_pq_dispatch_vole_xor_row_nowipe(v_rows[bit_off + b], row_j, (size_t)p->l_ext);
+                    uint8_t *v_row = &v_rows_base[(size_t)(bit_off + b) * (size_t)p->l_ext];
+                    areion_pq_dispatch_vole_xor_row_nowipe(v_row, row_j, (size_t)p->l_ext);
                 }
             }
         }
 
         for (b = 0U; b < dt; b++) {
             if (((delta_t >> b) & 1U) != 0U) {
+                uint8_t *v_row = &v_rows_base[(size_t)(bit_off + b) * (size_t)p->l_ext];
                 if (t > 0U) {
                     const uint8_t *ct = &sig[c_off + (size_t)(t - 1U) * (size_t)p->l_ext];
-                    areion_pq_dispatch_vole_xor_row_nowipe(v_rows[bit_off + b], ct, (size_t)p->l_ext);
+                    areion_pq_dispatch_vole_xor_row_nowipe(v_row, ct, (size_t)p->l_ext);
                 }
-                areion_pq_dispatch_vole_xor_row_nowipe(v_rows[bit_off + b], d_ext, (size_t)p->l_ext);
+                areion_pq_dispatch_vole_xor_row_nowipe(v_row, d_ext, (size_t)p->l_ext);
             }
         }
 
         if (t < p->tau - 1U) {
             pq_kdf_expand_body(
                 h_trees[t], 32U,
-                com_concat, (size_t)nt * (size_t)p->lambda,
+                cur_nodes, (size_t)nt * (size_t)p->lambda,
                 salt, 32U);
         }
         bit_off += dt;
@@ -4404,30 +4464,45 @@ static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
 
     if (p->lambda == 16U) {
         uint8_t delta_lane[16], a1_unused[16], bv_acc[16], v_mask[16];
-        pq_faest_transpose_tags128(bit_tags0, (const uint8_t (*)[640])v_rows, 0U, p->l_ext);
+        const uint8_t (*bit_tags0)[16];
+        pq_faest_transpose_arena128(arena, p->l_ext);
+        bit_tags0 = (const uint8_t (*)[16])(void *)&arena[0];
         memcpy(delta_lane, &delta_sig[0], 16U);
         pq_faest_eval_quicksilver_lane(
             p, m_pub, t_pub, c_pub, NULL,
-            (const uint8_t (*)[16])bit_tags0, 1, delta_lane, chi, a1_unused, bv_acc);
-        pq_faest_fold_mask128(v_mask, (const uint8_t (*)[16])bit_tags0, 8U * p->l_bytes);
+            bit_tags0, 1, delta_lane, chi, a1_unused, bv_acc);
+        pq_faest_fold_mask128(v_mask, bit_tags0, 8U * p->l_bytes);
         for (i = 0U; i < 16U; i++) {
             w_verif[i] = (uint8_t)(bv_acc[i] ^ v_mask[i]);
         }
+        areion_pq_secure_wipe(delta_lane, sizeof(delta_lane));
+        areion_pq_secure_wipe(a1_unused, sizeof(a1_unused));
+        areion_pq_secure_wipe(bv_acc, sizeof(bv_acc));
+        areion_pq_secure_wipe(v_mask, sizeof(v_mask));
     } else {
         uint8_t delta_full[32], a1_unused[32], bv_acc[32], v_mask[32];
-        pq_faest_transpose_tags128(bit_tags0, (const uint8_t (*)[640])v_rows, 0U, p->l_ext);
-        pq_faest_transpose_tags128(bit_tags1, (const uint8_t (*)[640])v_rows, 128U, p->l_ext);
+        size_t lane_bytes = (size_t)128U * (size_t)p->l_ext;
+        const uint8_t (*bit_tags0)[16];
+        const uint8_t (*bit_tags1)[16];
+        pq_faest_transpose_arena128(&arena[16384], p->l_ext);
+        pq_faest_transpose_arena128(&arena[16384U + lane_bytes], p->l_ext);
+        bit_tags0 = (const uint8_t (*)[16])(void *)&arena[16384];
+        bit_tags1 = (const uint8_t (*)[16])(void *)&arena[16384U + lane_bytes];
         memcpy(delta_full, &delta_sig[0], 32U);
         pq_faest_eval_quicksilver256(
             p, m_pub, t_pub, c_pub, NULL,
-            (const uint8_t (*)[16])bit_tags0, (const uint8_t (*)[16])bit_tags1,
+            bit_tags0, bit_tags1,
             1, delta_full, chi, a1_unused, bv_acc);
         pq_faest_fold_mask256(
-            v_mask, (const uint8_t (*)[16])bit_tags0, (const uint8_t (*)[16])bit_tags1,
+            v_mask, bit_tags0, bit_tags1,
             8U * p->l_bytes);
         for (i = 0U; i < 32U; i++) {
             w_verif[i] = (uint8_t)(bv_acc[i] ^ v_mask[i]);
         }
+        areion_pq_secure_wipe(delta_full, sizeof(delta_full));
+        areion_pq_secure_wipe(a1_unused, sizeof(a1_unused));
+        areion_pq_secure_wipe(bv_acc, sizeof(bv_acc));
+        areion_pq_secure_wipe(v_mask, sizeof(v_mask));
     }
 
     memcpy(&delta_in[0], chi, (size_t)p->lambda);
@@ -4450,8 +4525,42 @@ static AREION_PQ_NOINLINE int pq_faest_verify_core_body(
         if (areion_pq_ct_eq(&sig[end_off], expected_tail, tail_len) == 0) {
             ok = 0;
         }
+        areion_pq_secure_wipe(expected_tail, sizeof(expected_tail));
     }
 
+    areion_pq_secure_wipe(c0, sizeof(c0));
+    areion_pq_secure_wipe(c1, sizeof(c1));
+    areion_pq_secure_wipe(h_trees, sizeof(h_trees));
+    areion_pq_secure_wipe(row_j, sizeof(row_j));
+    areion_pq_secure_wipe(chi, sizeof(chi));
+    areion_pq_secure_wipe(w_verif, sizeof(w_verif));
+    areion_pq_secure_wipe(delta_in, sizeof(delta_in));
+    areion_pq_secure_wipe(delta_prime, sizeof(delta_prime));
+    areion_pq_wipe_software_stack();
+    return ok;
+}
+
+static AREION_PQ_NOINLINE int pq_faest_verify_core_128(
+    const pq_faest_params_t *p,
+    const uint8_t *pk, size_t pk_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *sig) {
+    uint8_t arena[PQ_FAEST_ARENA128_BYTES];
+    int ok = pq_faest_verify_core_impl(p, pk, pk_len, msg, msg_len, sig, arena);
+    areion_pq_secure_wipe(arena, sizeof(arena));
+    areion_pq_wipe_software_stack();
+    return ok;
+}
+
+static AREION_PQ_NOINLINE int pq_faest_verify_core_256(
+    const pq_faest_params_t *p,
+    const uint8_t *pk, size_t pk_len,
+    const uint8_t *msg, size_t msg_len,
+    const uint8_t *sig) {
+    uint8_t arena[PQ_FAEST_ARENA256_BYTES];
+    int ok = pq_faest_verify_core_impl(p, pk, pk_len, msg, msg_len, sig, arena);
+    areion_pq_secure_wipe(arena, sizeof(arena));
+    areion_pq_wipe_software_stack();
     return ok;
 }
 
@@ -4460,7 +4569,12 @@ static int pq_faest_verify_core(
     const uint8_t *pk, size_t pk_len,
     const uint8_t *msg, size_t msg_len,
     const uint8_t *sig) {
-    int ok = pq_faest_verify_core_body(p, pk, pk_len, msg, msg_len, sig);
+    int ok;
+    if (p->lambda == 16U) {
+        ok = pq_faest_verify_core_128(p, pk, pk_len, msg, msg_len, sig);
+    } else {
+        ok = pq_faest_verify_core_256(p, pk, pk_len, msg, msg_len, sig);
+    }
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
     return ok;

@@ -336,7 +336,11 @@ AREION_FUNC_START(areion_pq_dump_simd_regs)
     str x15, [x0, #624]
     str x16, [x0, #632]
     str x17, [x0, #640]
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+    str x18, [x0, #648]
+#else
     str xzr, [x0, #648]
+#endif
     str xzr, [x0, #656]
     str xzr, [x0, #664]
     str xzr, [x0, #672]
@@ -401,6 +405,9 @@ AREION_FUNC_START(areion_pq_dump_simd_regs)
     mov x15, xzr
     mov x16, xzr
     mov x17, xzr
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+    mov x18, xzr
+#endif
     ret
 AREION_FUNC_END(areion_pq_dump_simd_regs)
 
@@ -455,6 +462,9 @@ AREION_FUNC_START(areion_pq_clobber_scratch_gprs_asm)
     mov x15, xzr
     mov x16, xzr
     mov x17, xzr
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__Fuchsia__)
+    mov x18, xzr
+#endif
     ret
 AREION_FUNC_END(areion_pq_clobber_scratch_gprs_asm)
 

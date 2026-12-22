@@ -9,6 +9,7 @@ WARN_FLAGS   := -Wpedantic -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow
                 -Wcast-qual -Wcast-align -Wundef -Wformat=2 \
                 -fstrict-aliasing -Wstrict-aliasing=2 -Werror
 CFI_FLAGS    := $(shell if $(CC) -Werror -fcf-protection=full -x c -c /dev/null -o /dev/null 2>/dev/null; then echo -fcf-protection=full; elif $(CC) -Werror -mbranch-protection=standard -x c -c /dev/null -o /dev/null 2>/dev/null; then echo -mbranch-protection=standard; fi)
+NO_SSP_FLAG  := $(shell if $(CC) -Werror -fno-stack-protector -x c -c /dev/null -o /dev/null 2>/dev/null; then echo -fno-stack-protector; fi)
 CFLAGS       ?= -std=c99 $(WARN_FLAGS) -O3 -fPIC -fvisibility=hidden $(CFI_FLAGS) -I. -I$(AREION_C_DIR)
 ASFLAGS      ?= $(CFLAGS)
 LDFLAGS      ?=
@@ -94,6 +95,8 @@ PQCLEAN_SRCS := \
 .PHONY: all test test-supercop test-pqclean bench cross-kat lint static-check test-sanitizers test-qemu test-mingw clean
 
 all: libareion_pq.a libareion_pq.so areion_pq_test areion_pq_zeroize_test
+
+cpu.o areion_pq_purec.o build/base/cpu.o build/base/areion_purec.o: CFLAGS += $(NO_SSP_FLAG)
 
 %.o: %.c areion_pq.h areion_pq_internal.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -198,7 +201,7 @@ test-sanitizers:
 	valgrind --tool=helgrind --error-exitcode=1 ./build/san/test_pthread
 	valgrind --tool=drd --error-exitcode=1 ./build/san/test_pthread
 	gcc -std=c99 $(WARN_FLAGS) $(SAN_INC) -O2 $(ALL_SRCS) areion_pq_test.c -o build/san/test_vg
-	gcc -std=c99 $(WARN_FLAGS) $(SAN_INC) -O2 $(ALL_SRCS) areion_pq_zeroize_test.c -o build/san/zero_vg
+	gcc -std=c99 $(WARN_FLAGS) $(SAN_INC) -O2 -DAREION_PQ_TIMECOP $(ALL_SRCS) areion_pq_zeroize_test.c -o build/san/zero_vg
 	valgrind --tool=memcheck --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 ./build/san/test_vg
 	valgrind --tool=memcheck --leak-check=full --show-leak-kinds=all --track-origins=yes --error-exitcode=1 ./build/san/zero_vg
 	@rm -rf build/san

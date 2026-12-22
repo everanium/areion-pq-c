@@ -24,16 +24,22 @@ volatile long areion_pq_g_active_tier = (long)AREION_PQ_TIER_PUREC;
 volatile long areion_pq_g_has_pclmul = 0;
 volatile long areion_pq_g_has_vpclmul = 0;
 volatile long areion_pq_g_has_pmull = 0;
+volatile long areion_pq_g_has_vex = 0;
+volatile long areion_pq_g_has_avx512 = 0;
 #elif defined(__GNUC__) || defined(__clang__)
 int areion_pq_g_active_tier = (int)AREION_PQ_TIER_PUREC;
 int areion_pq_g_has_pclmul = 0;
 int areion_pq_g_has_vpclmul = 0;
 int areion_pq_g_has_pmull = 0;
+int areion_pq_g_has_vex = 0;
+int areion_pq_g_has_avx512 = 0;
 #else
 volatile int areion_pq_g_active_tier = (int)AREION_PQ_TIER_PUREC;
 volatile int areion_pq_g_has_pclmul = 0;
 volatile int areion_pq_g_has_vpclmul = 0;
 volatile int areion_pq_g_has_pmull = 0;
+volatile int areion_pq_g_has_vex = 0;
+volatile int areion_pq_g_has_avx512 = 0;
 #endif
 static int g_active_pq_tier_init_done = 0;
 static int g_hw_pq_tier = -2;
@@ -70,23 +76,31 @@ static void atomic_store_active_pq_tier(int v) {
 #endif
 }
 
-static void atomic_store_pq_hw_flags(int pclmul, int vpclmul, int pmull) {
+static void atomic_store_pq_hw_flags(int pclmul, int vpclmul, int pmull, int vex, int avx512) {
 #if defined(_MSC_VER)
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_pclmul, (LONG)pclmul);
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_vpclmul, (LONG)vpclmul);
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_pmull, (LONG)pmull);
+    (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_vex, (LONG)vex);
+    (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_avx512, (LONG)avx512);
 #elif defined(__GNUC__) || defined(__clang__)
     __atomic_store_n(&areion_pq_g_has_pclmul, pclmul, __ATOMIC_RELEASE);
     __atomic_store_n(&areion_pq_g_has_vpclmul, vpclmul, __ATOMIC_RELEASE);
     __atomic_store_n(&areion_pq_g_has_pmull, pmull, __ATOMIC_RELEASE);
+    __atomic_store_n(&areion_pq_g_has_vex, vex, __ATOMIC_RELEASE);
+    __atomic_store_n(&areion_pq_g_has_avx512, avx512, __ATOMIC_RELEASE);
 #elif defined(_WIN32)
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_pclmul, (LONG)pclmul);
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_vpclmul, (LONG)vpclmul);
     (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_pmull, (LONG)pmull);
+    (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_vex, (LONG)vex);
+    (void)InterlockedExchange((volatile LONG *)&areion_pq_g_has_avx512, (LONG)avx512);
 #else
     areion_pq_g_has_pclmul = pclmul;
     areion_pq_g_has_vpclmul = vpclmul;
     areion_pq_g_has_pmull = pmull;
+    areion_pq_g_has_vex = vex;
+    areion_pq_g_has_avx512 = avx512;
 #endif
 }
 
@@ -189,11 +203,18 @@ static const char *get_env_tier_str(void) {
 static areion_pq_tier_t get_hw_pq_tier(void) {
     int hw = atomic_load_int(&g_hw_pq_tier);
     if (hw < 0) {
+        int has_vex, has_avx512;
         hw = (int)areion_pq_detect_hardware_tier();
+        has_avx512 = (hw == (int)AREION_PQ_TIER_AVX512) ? 1 : 0;
+        has_vex = (hw == (int)AREION_PQ_TIER_VEX ||
+                   hw == (int)AREION_PQ_TIER_VAESAVX2 ||
+                   hw == (int)AREION_PQ_TIER_AVX512) ? 1 : 0;
         atomic_store_pq_hw_flags(
             areion_pq_detect_pclmul() ? 1 : 0,
             areion_pq_detect_vpclmul() ? 1 : 0,
-            areion_pq_detect_pmull() ? 1 : 0);
+            areion_pq_detect_pmull() ? 1 : 0,
+            has_vex,
+            has_avx512);
         atomic_store_int(&g_hw_pq_tier, hw);
     }
     return (areion_pq_tier_t)hw;
