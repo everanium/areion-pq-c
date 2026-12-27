@@ -594,8 +594,8 @@ def main() -> int:
         (go_mod_dir / "go.mod").write_text(
             f"module godump\n\ngo 1.24\n\n"
             f"require (\n"
-            f"\tgithub.com/everanium/areion v0.2.4\n"
-            f"\tgithub.com/everanium/areion-pq v0.2.4\n"
+            f"\tgithub.com/everanium/areion v0.3.0\n"
+            f"\tgithub.com/everanium/areion-pq v0.3.0\n"
             f")\n\n"
             f"replace github.com/everanium/areion => {AREION_GO_REPO}\n"
             f"replace github.com/everanium/areion-pq => {GO_REPO}\n",
