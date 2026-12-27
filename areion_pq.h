@@ -72,6 +72,8 @@ extern "C" {
 #define AREION_PQ_WITNESS256_SIZE               288
 #define AREION_PQ_WITNESS_EM2_256_SIZE          576
 #define AREION_PQ_WITNESSEM2_256_SIZE           576
+#define AREION_PQ_WITNESS_ASURA256_SIZE         352
+#define AREION_PQ_WITNESSASURA256_SIZE          352
 
 /* Track 1: FAEST-Areion (VOLE-in-the-Head zero-knowledge signatures) */
 #define AREION_PQ_FAEST128_SEED_SIZE            32
@@ -103,6 +105,23 @@ extern "C" {
 #define AREION_PQ_FAEST_EM2_256F_SIG_SIZE       30368
 #define AREION_PQ_FAESTEM2256F_SIG_SIZE         30368
 
+/* Track 1: FAEST-ASURA (VOLE-in-the-Head zero-knowledge signatures) */
+#define AREION_PQ_FAEST_ASURA128_SEED_SIZE       32
+#define AREION_PQ_FAEST_ASURA128_PUBLIC_KEY_SIZE 48
+#define AREION_PQ_FAEST_ASURA128_PK_SIZE         48
+#define AREION_PQ_FAEST_ASURA128_SECRET_KEY_SIZE 64
+#define AREION_PQ_FAEST_ASURA128_SK_SIZE         64
+#define AREION_PQ_FAEST_ASURA128S_SIG_SIZE       7280
+#define AREION_PQ_FAEST_ASURA128F_SIG_SIZE       8480
+
+#define AREION_PQ_FAEST_ASURA256_SEED_SIZE       64
+#define AREION_PQ_FAEST_ASURA256_PUBLIC_KEY_SIZE 64
+#define AREION_PQ_FAEST_ASURA256_PK_SIZE         64
+#define AREION_PQ_FAEST_ASURA256_SECRET_KEY_SIZE 96
+#define AREION_PQ_FAEST_ASURA256_SK_SIZE         96
+#define AREION_PQ_FAEST_ASURA256S_SIG_SIZE       19872
+#define AREION_PQ_FAEST_ASURA256F_SIG_SIZE       22560
+
 /* Track 2: SLH-DSA-Areion (NIST FIPS 205 stateless hash-based signatures) */
 #define AREION_PQ_SLHDSA128_SEED_SIZE           48
 #define AREION_PQ_SLHDSA128_PUBLIC_KEY_SIZE     32
@@ -121,6 +140,23 @@ extern "C" {
 #define AREION_PQ_SLHDSA256S_SIG_SIZE           29792
 #define AREION_PQ_SLHDSA_TEM256F_SIG_SIZE       49856
 
+/* Track 2: SLH-DSA-ASURA (NIST FIPS 205 stateless hash-based signatures) */
+#define AREION_PQ_SLHDSA_ASURA128_SEED_SIZE       48
+#define AREION_PQ_SLHDSA_ASURA128_PUBLIC_KEY_SIZE 32
+#define AREION_PQ_SLHDSA_ASURA128_PK_SIZE         32
+#define AREION_PQ_SLHDSA_ASURA128_SECRET_KEY_SIZE 64
+#define AREION_PQ_SLHDSA_ASURA128_SK_SIZE         64
+#define AREION_PQ_SLHDSA_ASURA128F_SIG_SIZE       17088
+#define AREION_PQ_SLHDSA_ASURA128S_SIG_SIZE       7856
+
+#define AREION_PQ_SLHDSA_ASURA256_SEED_SIZE       96
+#define AREION_PQ_SLHDSA_ASURA256_PUBLIC_KEY_SIZE 64
+#define AREION_PQ_SLHDSA_ASURA256_PK_SIZE         64
+#define AREION_PQ_SLHDSA_ASURA256_SECRET_KEY_SIZE 128
+#define AREION_PQ_SLHDSA_ASURA256_SK_SIZE         128
+#define AREION_PQ_SLHDSA_ASURA256F_SIG_SIZE       49856
+#define AREION_PQ_SLHDSA_ASURA256S_SIG_SIZE       29792
+
 /* Track 3: Areion-HPKE & Areion-TEM2-SIV Wide-Block AEAD */
 #define AREION_PQ_TEM2_SIV_KEY_SIZE             128
 #define AREION_PQ_TEM2SIV_KEY_SIZE              128
@@ -128,6 +164,12 @@ extern "C" {
 #define AREION_PQ_TEM2SIV_NONCE_SIZE            32
 #define AREION_PQ_TEM2_SIV_TAG_SIZE             32
 #define AREION_PQ_TEM2SIV_TAG_SIZE              32
+#define AREION_PQ_ASURA_SIV_KEY_SIZE            64
+#define AREION_PQ_ASURASIV_KEY_SIZE             64
+#define AREION_PQ_ASURA_SIV_NONCE_SIZE          32
+#define AREION_PQ_ASURASIV_NONCE_SIZE           32
+#define AREION_PQ_ASURA_SIV_TAG_SIZE            32
+#define AREION_PQ_ASURASIV_TAG_SIZE             32
 #define AREION_PQ_HPKE_SHARED_SIZE              32
 #define AREION_PQ_HPKE_KEY_SEED_SIZE            64
 
@@ -217,6 +259,12 @@ AREION_PQ_API void areion_pq_extract_witness_em2_256(
 AREION_PQ_API int areion_pq_verify_witness_em2_256(
     const uint8_t m[32], const uint8_t c[32], const uint8_t k1[32], const uint8_t k2[32], const uint8_t w[576]);
 
+AREION_PQ_API void areion_pq_extract_witness_asura256(
+    uint8_t c[32], uint8_t w[352], const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_verify_witness_asura256(
+    const uint8_t m[32], const uint8_t c[32], const uint8_t key[32], const uint8_t tweak[16], const uint8_t w[352]);
+
 /* =========================================================================
  * 4. Track 1: FAEST-Areion (VOLE-in-the-Head Signatures)
  * ========================================================================= */
@@ -269,6 +317,48 @@ AREION_PQ_API int areion_pq_faest_em2_verify256f(
 #define areion_pq_faest_keygen_em2_256f areion_pq_faest_em2_keygen256f
 #define areion_pq_faest_sign_em2_256f   areion_pq_faest_em2_sign256f
 #define areion_pq_faest_verify_em2_256f areion_pq_faest_em2_verify256f
+
+/* --- FAEST-ASURA --- */
+AREION_PQ_API void areion_pq_faest_asura_keygen128s(uint8_t pk[48], uint8_t sk[64], const uint8_t seed[32]);
+AREION_PQ_API void areion_pq_faest_asura_sign128s(
+    uint8_t sig[7280], const uint8_t sk[64], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[16]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_faest_asura_verify128s(
+    const uint8_t pk[48], const uint8_t *msg, size_t msg_len, const uint8_t sig[7280]);
+
+AREION_PQ_API void areion_pq_faest_asura_keygen128f(uint8_t pk[48], uint8_t sk[64], const uint8_t seed[32]);
+AREION_PQ_API void areion_pq_faest_asura_sign128f(
+    uint8_t sig[8480], const uint8_t sk[64], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[16]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_faest_asura_verify128f(
+    const uint8_t pk[48], const uint8_t *msg, size_t msg_len, const uint8_t sig[8480]);
+
+AREION_PQ_API void areion_pq_faest_asura_keygen256s(uint8_t pk[64], uint8_t sk[96], const uint8_t seed[64]);
+AREION_PQ_API void areion_pq_faest_asura_sign256s(
+    uint8_t sig[19872], const uint8_t sk[96], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[32]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_faest_asura_verify256s(
+    const uint8_t pk[64], const uint8_t *msg, size_t msg_len, const uint8_t sig[19872]);
+
+AREION_PQ_API void areion_pq_faest_asura_keygen256f(uint8_t pk[64], uint8_t sk[96], const uint8_t seed[64]);
+AREION_PQ_API void areion_pq_faest_asura_sign256f(
+    uint8_t sig[22560], const uint8_t sk[96], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[32]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_faest_asura_verify256f(
+    const uint8_t pk[64], const uint8_t *msg, size_t msg_len, const uint8_t sig[22560]);
+
+#define areion_pq_faest_keygen_asura_128s areion_pq_faest_asura_keygen128s
+#define areion_pq_faest_sign_asura_128s   areion_pq_faest_asura_sign128s
+#define areion_pq_faest_verify_asura_128s areion_pq_faest_asura_verify128s
+#define areion_pq_faest_keygen_asura_128f areion_pq_faest_asura_keygen128f
+#define areion_pq_faest_sign_asura_128f   areion_pq_faest_asura_sign128f
+#define areion_pq_faest_verify_asura_128f areion_pq_faest_asura_verify128f
+#define areion_pq_faest_keygen_asura_256s areion_pq_faest_asura_keygen256s
+#define areion_pq_faest_sign_asura_256s   areion_pq_faest_asura_sign256s
+#define areion_pq_faest_verify_asura_256s areion_pq_faest_asura_verify256s
+#define areion_pq_faest_keygen_asura_256f areion_pq_faest_asura_keygen256f
+#define areion_pq_faest_sign_asura_256f   areion_pq_faest_asura_sign256f
+#define areion_pq_faest_verify_asura_256f areion_pq_faest_asura_verify256f
 
 /* =========================================================================
  * 5. Track 2: SLH-DSA-Areion (NIST FIPS 205) Tweakable Hashes & Signatures
@@ -338,6 +428,44 @@ AREION_PQ_API void areion_pq_slhdsa_tem_sign256f(
 AREION_PQ_API int areion_pq_slhdsa_tem_verify256f(
     const uint8_t pk[64], const uint8_t *msg, size_t msg_len, const uint8_t sig[49856]);
 
+/* --- SLH-DSA-ASURA --- */
+AREION_PQ_API void areion_pq_slh_f_asura128(
+    uint8_t out[16], const uint8_t pk_seed[16], const uint8_t adrs[32], const uint8_t m1[16]);
+AREION_PQ_API void areion_pq_slh_f_asura128x4(
+    uint8_t out[4][16], const uint8_t pk_seed[16], const uint8_t adrs[4][32], const uint8_t m1[4][16]);
+AREION_PQ_API void areion_pq_slh_f_asura256(
+    uint8_t out[32], const uint8_t pk_seed[32], const uint8_t adrs[32], const uint8_t m1[32]);
+AREION_PQ_API void areion_pq_slh_f_asura256x4(
+    uint8_t out[4][32], const uint8_t pk_seed[32], const uint8_t adrs[4][32], const uint8_t m1[4][32]);
+
+AREION_PQ_API void areion_pq_slhdsa_asura_keygen128f(uint8_t pk[32], uint8_t sk[64], const uint8_t seed[48]);
+AREION_PQ_API void areion_pq_slhdsa_asura_sign128f(
+    uint8_t sig[17088], const uint8_t sk[64], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[16]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_slhdsa_asura_verify128f(
+    const uint8_t pk[32], const uint8_t *msg, size_t msg_len, const uint8_t sig[17088]);
+
+AREION_PQ_API void areion_pq_slhdsa_asura_keygen128s(uint8_t pk[32], uint8_t sk[64], const uint8_t seed[48]);
+AREION_PQ_API void areion_pq_slhdsa_asura_sign128s(
+    uint8_t sig[7856], const uint8_t sk[64], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[16]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_slhdsa_asura_verify128s(
+    const uint8_t pk[32], const uint8_t *msg, size_t msg_len, const uint8_t sig[7856]);
+
+AREION_PQ_API void areion_pq_slhdsa_asura_keygen256f(uint8_t pk[64], uint8_t sk[128], const uint8_t seed[96]);
+AREION_PQ_API void areion_pq_slhdsa_asura_sign256f(
+    uint8_t sig[49856], const uint8_t sk[128], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[32]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_slhdsa_asura_verify256f(
+    const uint8_t pk[64], const uint8_t *msg, size_t msg_len, const uint8_t sig[49856]);
+
+AREION_PQ_API void areion_pq_slhdsa_asura_keygen256s(uint8_t pk[64], uint8_t sk[128], const uint8_t seed[96]);
+AREION_PQ_API void areion_pq_slhdsa_asura_sign256s(
+    uint8_t sig[29792], const uint8_t sk[128], const uint8_t *msg, size_t msg_len, const uint8_t opt_rand[32]);
+/* Returns 1 if valid, 0 if invalid. */
+AREION_PQ_API int areion_pq_slhdsa_asura_verify256s(
+    const uint8_t pk[64], const uint8_t *msg, size_t msg_len, const uint8_t sig[29792]);
+
 /* =========================================================================
  * 6. Track 3: Areion-HPKE, AreionKDF & Areion-TEM2-SIV Wide-Block AEAD
  * ========================================================================= */
@@ -384,9 +512,51 @@ AREION_PQ_API int areion_pq_hpke_open_det(
     const uint8_t *ciphertext, size_t ct_len,
     const uint8_t tag[32]);
 
+/* --- ASURA-SIV & HPKE-ASURA --- */
+AREION_PQ_API void areion_pq_asura_siv_encrypt(
+    uint8_t *ciphertext, uint8_t tag[32],
+    const uint8_t key[64], const uint8_t nonce[32],
+    const uint8_t *ad, size_t ad_len,
+    const uint8_t *plaintext, size_t pt_len);
+
+/* Returns 1 if tag is valid, 0 if authentication fails (and wipes plaintext). */
+AREION_PQ_API int areion_pq_asura_siv_decrypt(
+    uint8_t *plaintext,
+    const uint8_t key[64], const uint8_t nonce[32],
+    const uint8_t *ad, size_t ad_len,
+    const uint8_t *ciphertext, size_t ct_len,
+    const uint8_t tag[32]);
+
+AREION_PQ_API void areion_pq_hpke_asura_derive_keys(
+    uint8_t dem_key[64], uint8_t base_nonce[32],
+    const uint8_t shared_secret[32],
+    const uint8_t *info, size_t info_len);
+
+AREION_PQ_API void areion_pq_hpke_asura_seal_det(
+    uint8_t *ciphertext, uint8_t tag[32],
+    const uint8_t shared_secret[32],
+    const uint8_t *info, size_t info_len,
+    uint64_t seq,
+    const uint8_t *ad, size_t ad_len,
+    const uint8_t *plaintext, size_t pt_len);
+
+/* Returns 1 if tag is valid, 0 if authentication fails (and wipes plaintext). */
+AREION_PQ_API int areion_pq_hpke_asura_open_det(
+    uint8_t *plaintext,
+    const uint8_t shared_secret[32],
+    const uint8_t *info, size_t info_len,
+    uint64_t seq,
+    const uint8_t *ad, size_t ad_len,
+    const uint8_t *ciphertext, size_t ct_len,
+    const uint8_t tag[32]);
+
 #if !defined(__cplusplus) && !defined(S_SPLINT_S) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L)
 #define areion_pq_slh_prf256x4(out, k_sk, adrs) \
     (areion_pq_slh_prf256x4)((out), (k_sk), AREION_CONST_U8_32(adrs))
+#define areion_pq_slh_f_asura128x4(out, pk_seed, adrs, m1) \
+    (areion_pq_slh_f_asura128x4)((out), (pk_seed), AREION_CONST_U8_32(adrs), AREION_CONST_U8_16(m1))
+#define areion_pq_slh_f_asura256x4(out, pk_seed, adrs, m1) \
+    (areion_pq_slh_f_asura256x4)((out), (pk_seed), AREION_CONST_U8_32(adrs), AREION_CONST_U8_32(m1))
 #endif
 
 #if defined(__clang__) && !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 199901L)

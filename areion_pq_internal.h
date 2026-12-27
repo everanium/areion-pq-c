@@ -263,6 +263,15 @@ extern AREION_PQ_ALIGN64 const uint8_t areion_pq_rc_p1[15][16] AREION_PQ_INTERNA
 extern AREION_PQ_ALIGN64 const uint8_t areion_pq_rc_p2[15][16] AREION_PQ_INTERNAL;
 extern const uint8_t areion_pq_aes_sbox[256] AREION_PQ_INTERNAL;
 
+extern AREION_PQ_ALIGN64 const uint8_t asuraRoundConstants[13][16] AREION_PQ_INTERNAL;
+extern AREION_PQ_ALIGN64 const uint8_t asuraConsts[12][16] AREION_PQ_INTERNAL;
+extern AREION_PQ_ALIGN64 const uint8_t asuraGFConsts[6][16] AREION_PQ_INTERNAL;
+
+extern void areion_bs_sub_bytes(uint64_t q[8]) AREION_PQ_INTERNAL;
+extern void areion_bs_inv_sub_bytes(uint64_t q[8]) AREION_PQ_INTERNAL;
+extern void areion_bs_mix_columns(uint64_t q[8]) AREION_PQ_INTERNAL;
+extern void areion_bs_inv_mix_columns(uint64_t q[8]) AREION_PQ_INTERNAL;
+
 /* =========================================================================
  * CPU Detection (cpu.c, cpu_amd64.c, cpu_arm64.c, cpu_other.c)
  * ========================================================================= */
@@ -605,10 +614,157 @@ static inline void areion_pq_clobber_scratch_gprs(void) {
  * Pure-C Software Entry Points (areion_pq_purec.c)
  * ========================================================================= */
 
+AREION_PQ_INTERNAL AREION_PQ_NOINLINE AREION_PQ_NO_STACK_PROTECTOR void areion_pq_wipe_software_stack(void);
+
+#define PQ_FAEST_ARENA128_BYTES (16384U + 128U * 384U)
+#define PQ_FAEST_ARENA256_BYTES (32768U + 256U * 640U)
+
+typedef struct {
+    const uint8_t *ptr;
+    size_t len;
+} areion_pq_iov_t;
+
+typedef struct {
+    uint8_t val;
+    uint8_t tag[8][16];
+} areion_pq_qs_byte_wire_t;
+
+typedef struct {
+    uint32_t n;
+    uint32_t h;
+    uint32_t d;
+    uint32_t hp;
+    uint32_t a;
+    uint32_t k;
+    uint32_t wots_l;
+    uint32_t m_bytes;
+    int use_tem;
+} areion_pq_slh_params_t;
+
+AREION_PQ_INTERNAL void areion_pq_kdf_expand_body(
+    uint8_t *dst, size_t dst_len,
+    const uint8_t *secret, size_t secret_len,
+    const uint8_t *context, size_t context_len);
+
+AREION_PQ_INTERNAL void areion_pq_kdf_expand_iov(
+    const areion_pq_iov_t *iov, size_t iov_cnt,
+    const uint8_t *context, size_t context_len,
+    uint8_t *dst, size_t dst_len);
+
+AREION_PQ_INTERNAL void areion_pq_slh_expand_seed128_body(
+    uint8_t k_pub[64], uint8_t k_sk[64],
+    const uint8_t pk_seed[16], const uint8_t sk_seed[16]);
+
+AREION_PQ_INTERNAL void areion_pq_slh_expand_seed256_body(
+    uint8_t k_pub[64], uint8_t k_sk[64],
+    const uint8_t pk_seed[32], const uint8_t sk_seed[32]);
+
+AREION_PQ_INTERNAL void areion_pq_slh_prf128_core(
+    uint8_t out[16], const uint8_t k_sk[64], const uint8_t adrs[32]);
+
+AREION_PQ_INTERNAL void areion_pq_slh_prf256_core(
+    uint8_t out[32], const uint8_t k_sk[64], const uint8_t adrs[32]);
+
+AREION_PQ_INTERNAL void areion_pq_slh_tl128_core(
+    uint8_t out[16], const uint8_t k_pub[64], const uint8_t adrs[32],
+    const uint8_t *blocks, size_t num_blocks);
+
+AREION_PQ_INTERNAL void areion_pq_slh_tl256_core(
+    uint8_t out[32], const uint8_t k_pub[64], const uint8_t adrs[32],
+    const uint8_t *blocks, size_t num_blocks);
+
+AREION_PQ_INTERNAL void areion_pq_slh_prf_msg(
+    const areion_pq_slh_params_t *p, const uint8_t *sk_prf, const uint8_t *opt_rand,
+    const uint8_t *msg, size_t msg_len, uint8_t *out);
+
+AREION_PQ_INTERNAL void areion_pq_slh_h_msg(
+    const areion_pq_slh_params_t *p, const uint8_t *r, const uint8_t *pk_seed, const uint8_t *pk_root,
+    const uint8_t k_pub[64], const uint8_t *msg, size_t msg_len, uint8_t *out);
+
+AREION_PQ_INTERNAL void areion_pq_slh_base2b(
+    const uint8_t *in, uint32_t b, uint32_t *out, uint32_t out_len);
+
+AREION_PQ_INTERNAL void areion_pq_slh_wots_msg_nibbles(
+    const areion_pq_slh_params_t *p, const uint8_t *m, uint32_t *out);
+
+AREION_PQ_INTERNAL void areion_pq_slh_split_digest(
+    const areion_pq_slh_params_t *p, const uint8_t *digest,
+    const uint8_t **md_out, uint64_t *idx_tree_out, uint32_t *idx_leaf_out);
+
+AREION_PQ_INTERNAL void areion_pq_slh_tree_hash(
+    const areion_pq_slh_params_t *p, uint8_t out[32],
+    const uint8_t left[32], const uint8_t right[32],
+    const uint8_t pk_seed[16], const uint8_t k_pub[64], const uint8_t adrs[32]);
+
+AREION_PQ_INTERNAL void areion_pq_faest_expand_node(
+    uint32_t lambda, const uint8_t salt[32],
+    uint32_t t, uint32_t lvl, uint32_t idx,
+    const uint8_t *s, uint8_t *c0, uint8_t *c1);
+
+AREION_PQ_INTERNAL void areion_pq_faest_expand_leaf(
+    uint32_t lambda, uint32_t l_ext, const uint8_t salt[32],
+    uint32_t t, uint32_t j, const uint8_t *s_leaf,
+    uint8_t *row_out, uint8_t *com_out);
+
+AREION_PQ_INTERNAL void areion_pq_qs_xor_byte_wire(
+    areion_pq_qs_byte_wire_t *out, const areion_pq_qs_byte_wire_t *a, const areion_pq_qs_byte_wire_t *b);
+
+AREION_PQ_INTERNAL void areion_pq_qs_add_const_byte(
+    areion_pq_qs_byte_wire_t *out, const areion_pq_qs_byte_wire_t *w,
+    uint8_t c, int is_verifier, const uint8_t delta[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_xtime_byte_wire(
+    areion_pq_qs_byte_wire_t *out, const areion_pq_qs_byte_wire_t *w);
+
+AREION_PQ_INTERNAL void areion_pq_qs_shift_rows_block(
+    areion_pq_qs_byte_wire_t out[16], const areion_pq_qs_byte_wire_t in[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_inv_shift_rows_block(
+    areion_pq_qs_byte_wire_t out[16], const areion_pq_qs_byte_wire_t in[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_mix_columns_block(
+    areion_pq_qs_byte_wire_t out[16], const areion_pq_qs_byte_wire_t in[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_inv_mix_columns_block(
+    areion_pq_qs_byte_wire_t out[16], const areion_pq_qs_byte_wire_t in[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_eval_sbox_gate(
+    const areion_pq_qs_byte_wire_t *x, const areion_pq_qs_byte_wire_t *s,
+    int is_verifier, const uint8_t delta[16], const uint8_t chi[16],
+    uint8_t a1_acc[16], uint8_t a0_or_bv_acc[16]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_eval_sbox_gate256(
+    const areion_pq_qs_byte_wire_t *x0, const areion_pq_qs_byte_wire_t *x1,
+    const areion_pq_qs_byte_wire_t *s0, const areion_pq_qs_byte_wire_t *s1,
+    int is_verifier, const uint8_t delta[32], const uint8_t chi[32],
+    uint8_t a1_acc[32], uint8_t a0_or_bv_acc[32]);
+
+AREION_PQ_INTERNAL void areion_pq_qs_wire_from_witness_byte(
+    areion_pq_qs_byte_wire_t *w, uint32_t byte_offset,
+    const uint8_t *w_full, const uint8_t bit_tags[][16], int is_verifier);
+
+AREION_PQ_INTERNAL void areion_pq_faest_fold_mask128(
+    uint8_t mask[16], const uint8_t bit_tags[][16], uint32_t start_bit);
+
+AREION_PQ_INTERNAL void areion_pq_faest_fold_mask256(
+    uint8_t mask[32],
+    const uint8_t bit_tags0[][16], const uint8_t bit_tags1[][16],
+    uint32_t start_bit);
+
+AREION_PQ_INTERNAL void areion_pq_faest_transpose_arena128(uint8_t *arena, uint32_t l_ext);
+
 AREION_PQ_INTERNAL void areion_pq_extract_witness256_purec(
     uint8_t c[32], uint8_t w[288],
     const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32],
     const uint8_t rc[10][16]);
+
+AREION_PQ_INTERNAL void areion_pq_extract_witness_asura256_purec(
+    uint8_t c[32], uint8_t w[352],
+    const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]);
+
+AREION_PQ_INTERNAL int areion_pq_verify_witness_asura256_purec(
+    const uint8_t m[32], const uint8_t c[32],
+    const uint8_t key[32], const uint8_t tweak[16], const uint8_t w[352]);
 
 AREION_PQ_INTERNAL void areion_pq_gf128_mul_core(
     uint8_t out[16], const uint8_t a[16], const uint8_t b[16]);
@@ -649,6 +805,10 @@ AREION_PQ_INTERNAL void areion_pq_dispatch_extract_witness256(
     const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32],
     const uint8_t rc[10][16]);
 
+AREION_PQ_INTERNAL void areion_pq_dispatch_extract_witness_asura256(
+    uint8_t c[32], uint8_t w[352],
+    const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]);
+
 AREION_PQ_INTERNAL void areion_pq_dispatch_gf128_mul(
     uint8_t out[16], const uint8_t a[16], const uint8_t b[16]);
 
@@ -678,6 +838,13 @@ extern void areion_pq_extract_witness256_vex(
     const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32],
     const uint8_t rc[10][16]) AREION_PQ_INTERNAL;
 
+extern void areion_pq_extract_witness_asura256_aesni(
+    uint8_t c[32], uint8_t w[352],
+    const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]) AREION_PQ_INTERNAL;
+extern void areion_pq_extract_witness_asura256_vex(
+    uint8_t c[32], uint8_t w[352],
+    const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]) AREION_PQ_INTERNAL;
+
 extern void areion_pq_gf128_mul_pclmul(
     uint8_t out[16], const uint8_t a[16], const uint8_t b[16]) AREION_PQ_INTERNAL;
 extern void areion_pq_gf128_mul_vpclmul(
@@ -701,6 +868,10 @@ extern void areion_pq_extract_witness256_arm64(
     uint8_t c[32], uint8_t w[288],
     const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32],
     const uint8_t rc[10][16]) AREION_PQ_INTERNAL;
+
+extern void areion_pq_extract_witness_asura256_arm64(
+    uint8_t c[32], uint8_t w[352],
+    const uint8_t m[32], const uint8_t key[32], const uint8_t tweak[16]) AREION_PQ_INTERNAL;
 
 extern void areion_pq_gf128_mul_pmull(
     uint8_t out[16], const uint8_t a[16], const uint8_t b[16]) AREION_PQ_INTERNAL;

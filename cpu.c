@@ -381,8 +381,8 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     static const uint8_t pt_str[35] = "areion-pq-selftest-plaintext-block";
 
     uint8_t one128[16], a128[16], b128[16], ab128[16], ba128[16];
-    uint8_t m[32], k1[32], k2[32], c[32], c_em2[32];
-    uint8_t w256[288], w_em2[576];
+    uint8_t m[32], k1[32], k2[32], c[32], c_em2[32], c_asura[32];
+    uint8_t w256[288], w_em2[576], w_asura[352];
     uint8_t siv_key[128], siv_nonce[32], siv_tag[32];
     uint8_t ct_buf[35], dec_buf[35];
     uint32_t fail = 0U;
@@ -414,7 +414,7 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     areion_pq_gf128_mul(ba128, b128, a128);
     fail |= (uint32_t)(1 - areion_pq_ct_eq(ab128, ba128, 16U));
 
-    /* 3. 288-S-box and 576-S-box witness extraction & verification check */
+    /* 3. 288-S-box, 576-S-box, and 384-S-box ASURA witness extraction & verification check */
     for (i = 0U; i < 32U; i++) {
         m[i] = (uint8_t)(i + 1U);
         k1[i] = (uint8_t)(0x40U + i);
@@ -424,8 +424,10 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     fail |= (uint32_t)(1 - areion_pq_verify_witness256(m, c, k1, k2, w256));
     areion_pq_extract_witness_em2_256(c_em2, w_em2, m, k1, k2);
     fail |= (uint32_t)(1 - areion_pq_verify_witness_em2_256(m, c_em2, k1, k2, w_em2));
+    areion_pq_extract_witness_asura256(c_asura, w_asura, m, k1, a128);
+    fail |= (uint32_t)(1 - areion_pq_verify_witness_asura256(m, c_asura, k1, a128, w_asura));
 
-    /* 4. TEM2-SIV roundtrip check */
+    /* 4. TEM2-SIV & ASURA-SIV roundtrip checks */
     for (i = 0U; i < 128U; i++) {
         siv_key[i] = (uint8_t)i;
     }
@@ -434,6 +436,10 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     }
     areion_pq_tem2_siv_encrypt(ct_buf, siv_tag, siv_key, siv_nonce, ad_str, sizeof(ad_str), pt_str, sizeof(pt_str));
     fail |= (uint32_t)(1 - areion_pq_tem2_siv_decrypt(dec_buf, siv_key, siv_nonce, ad_str, sizeof(ad_str), ct_buf, sizeof(ct_buf), siv_tag));
+    fail |= (uint32_t)(1 - areion_pq_ct_eq(dec_buf, pt_str, sizeof(pt_str)));
+
+    areion_pq_asura_siv_encrypt(ct_buf, siv_tag, siv_key, siv_nonce, ad_str, sizeof(ad_str), pt_str, sizeof(pt_str));
+    fail |= (uint32_t)(1 - areion_pq_asura_siv_decrypt(dec_buf, siv_key, siv_nonce, ad_str, sizeof(ad_str), ct_buf, sizeof(ct_buf), siv_tag));
     fail |= (uint32_t)(1 - areion_pq_ct_eq(dec_buf, pt_str, sizeof(pt_str)));
 
     areion_pq_secure_wipe(one128, sizeof(one128));
@@ -446,8 +452,10 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     areion_pq_secure_wipe(k2, sizeof(k2));
     areion_pq_secure_wipe(c, sizeof(c));
     areion_pq_secure_wipe(c_em2, sizeof(c_em2));
+    areion_pq_secure_wipe(c_asura, sizeof(c_asura));
     areion_pq_secure_wipe(w256, sizeof(w256));
     areion_pq_secure_wipe(w_em2, sizeof(w_em2));
+    areion_pq_secure_wipe(w_asura, sizeof(w_asura));
     areion_pq_secure_wipe(siv_key, sizeof(siv_key));
     areion_pq_secure_wipe(siv_nonce, sizeof(siv_nonce));
     areion_pq_secure_wipe(siv_tag, sizeof(siv_tag));

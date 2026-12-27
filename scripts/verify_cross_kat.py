@@ -31,7 +31,7 @@ def _resolve_go_repo() -> Path:
         cand = (C_REPO / rel).resolve()
         if (cand / "go.mod").exists():
             return cand
-    return Path("/home/andrew/go/src/areion-pq").resolve()
+    return (C_REPO / "../areion-pq").resolve()
 
 
 def _resolve_areion_go_repo() -> Path:
@@ -44,7 +44,7 @@ def _resolve_areion_go_repo() -> Path:
         cand = (C_REPO / rel).resolve()
         if (cand / "go.mod").exists():
             return cand
-    return Path("/home/andrew/go/src/areion").resolve()
+    return (C_REPO / "../areion").resolve()
 
 
 AREION_C_REPO = _resolve_areion_c_repo()
@@ -393,6 +393,154 @@ func main() {
 	_, hpkeOK := areionpq.HPKEOpenDet(&hpkeShared, hpkeInfo[:], 0x0102030405060708, hpkeAD[:], hpkeCT, &hpkeTag)
 	printBool("HPKEOpenDet_OK", hpkeOK)
 
+	// 5. ASURA-PQ: Witness, FAEST-ASURA, SLH-DSA-ASURA, ASURA-SIV & HPKE-ASURA
+	var mAsura32, kAsura32, cAsura [32]byte
+	var tAsura16 [16]byte
+	var wAsura [352]byte
+	fillPattern(mAsura32[:], 0x80)
+	fillPattern(kAsura32[:], 0x81)
+	fillPattern(tAsura16[:], 0x82)
+	areionpq.ExtractWitnessAsura256(&cAsura, &wAsura, &mAsura32, &kAsura32, &tAsura16)
+	printHex("ExtractWitnessAsura256_C", cAsura[:])
+	printHex("ExtractWitnessAsura256_W", wAsura[:])
+	printBool("VerifyWitnessAsura256", areionpq.VerifyWitnessAsura256(&mAsura32, &cAsura, &kAsura32, &tAsura16, &wAsura))
+
+	fillPattern(seed32[:], 0x83)
+	fillPattern(msg33[:], 0x84)
+	fillPattern(opt16[:], 0x85)
+	faestAsuraPK128s, faestAsuraSK128s := areionpq.FAESTAsuraKeygen128s(&seed32)
+	faestAsuraSig128s := areionpq.FAESTAsuraSign128s(&faestAsuraSK128s, msg33[:], &opt16)
+	printHex("FAESTAsura128s_PK", faestAsuraPK128s[:])
+	printHex("FAESTAsura128s_SK", faestAsuraSK128s[:])
+	printHex("FAESTAsura128s_Sig", faestAsuraSig128s[:])
+	printBool("FAESTAsura128s_Verify", areionpq.FAESTAsuraVerify128s(&faestAsuraPK128s, msg33[:], &faestAsuraSig128s))
+
+	fillPattern(seed32[:], 0x86)
+	fillPattern(msg33[:], 0x87)
+	fillPattern(opt16[:], 0x88)
+	faestAsuraPK128f, faestAsuraSK128f := areionpq.FAESTAsuraKeygen128f(&seed32)
+	faestAsuraSig128f := areionpq.FAESTAsuraSign128f(&faestAsuraSK128f, msg33[:], &opt16)
+	printHex("FAESTAsura128f_PK", faestAsuraPK128f[:])
+	printHex("FAESTAsura128f_SK", faestAsuraSK128f[:])
+	printHex("FAESTAsura128f_Sig", faestAsuraSig128f[:])
+	printBool("FAESTAsura128f_Verify", areionpq.FAESTAsuraVerify128f(&faestAsuraPK128f, msg33[:], &faestAsuraSig128f))
+
+	fillPattern(seed64[:], 0x89)
+	fillPattern(msg33[:], 0x8A)
+	fillPattern(opt32[:], 0x8B)
+	faestAsuraPK256s, faestAsuraSK256s := areionpq.FAESTAsuraKeygen256s(&seed64)
+	faestAsuraSig256s := areionpq.FAESTAsuraSign256s(&faestAsuraSK256s, msg33[:], &opt32)
+	printHex("FAESTAsura256s_PK", faestAsuraPK256s[:])
+	printHex("FAESTAsura256s_SK", faestAsuraSK256s[:])
+	printHex("FAESTAsura256s_Sig", faestAsuraSig256s[:])
+	printBool("FAESTAsura256s_Verify", areionpq.FAESTAsuraVerify256s(&faestAsuraPK256s, msg33[:], &faestAsuraSig256s))
+
+	fillPattern(seed64[:], 0x8C)
+	fillPattern(msg33[:], 0x8D)
+	fillPattern(opt32[:], 0x8E)
+	faestAsuraPK256f, faestAsuraSK256f := areionpq.FAESTAsuraKeygen256f(&seed64)
+	faestAsuraSig256f := areionpq.FAESTAsuraSign256f(&faestAsuraSK256f, msg33[:], &opt32)
+	printHex("FAESTAsura256f_PK", faestAsuraPK256f[:])
+	printHex("FAESTAsura256f_SK", faestAsuraSK256f[:])
+	printHex("FAESTAsura256f_Sig", faestAsuraSig256f[:])
+	printBool("FAESTAsura256f_Verify", areionpq.FAESTAsuraVerify256f(&faestAsuraPK256f, msg33[:], &faestAsuraSig256f))
+
+	var m4_16 [4][16]byte
+	var m4_32 [4][32]byte
+	for lane := 0; lane < 4; lane++ {
+		fillPattern(m4_16[lane][:], byte(0x90+lane))
+		fillPattern(m4_32[lane][:], byte(0x94+lane))
+	}
+	fAsura128 := areionpq.SLHFAsura128(&pkSeed16, &adrs32, &m1_16)
+	printHex("SLHFAsura128", fAsura128[:])
+	fAsura128x4 := areionpq.SLHFAsura128x4(&pkSeed16, &adrs4, &m4_16)
+	var flat64 [64]byte
+	for lane := 0; lane < 4; lane++ {
+		copy(flat64[lane*16:(lane+1)*16], fAsura128x4[lane][:])
+	}
+	printHex("SLHFAsura128x4", flat64[:])
+	fAsura256 := areionpq.SLHFAsura256(&pkSeed32, &adrs32, &m1_32)
+	printHex("SLHFAsura256", fAsura256[:])
+	fAsura256x4 := areionpq.SLHFAsura256x4(&pkSeed32, &adrs4, &m4_32)
+	for lane := 0; lane < 4; lane++ {
+		copy(flat128[lane*32:(lane+1)*32], fAsura256x4[lane][:])
+	}
+	printHex("SLHFAsura256x4", flat128[:])
+
+	fillPattern(slhSeed48[:], 0x98)
+	fillPattern(msg33[:], 0x99)
+	fillPattern(opt16[:], 0x9A)
+	slhAsuraPK128f, slhAsuraSK128f := areionpq.SLHDSAAsuraKeygen128f(&slhSeed48)
+	slhAsuraSig128f := areionpq.SLHDSAAsuraSign128f(&slhAsuraSK128f, msg33[:], &opt16)
+	printHex("SLHDSAAsura128f_PK", slhAsuraPK128f[:])
+	printHex("SLHDSAAsura128f_SK", slhAsuraSK128f[:])
+	printHex("SLHDSAAsura128f_Sig", slhAsuraSig128f[:])
+	printBool("SLHDSAAsura128f_Verify", areionpq.SLHDSAAsuraVerify128f(&slhAsuraPK128f, msg33[:], &slhAsuraSig128f))
+
+	fillPattern(slhSeed96[:], 0x9B)
+	fillPattern(msg33[:], 0x9C)
+	fillPattern(opt32[:], 0x9D)
+	slhAsuraPK256f, slhAsuraSK256f := areionpq.SLHDSAAsuraKeygen256f(&slhSeed96)
+	slhAsuraSig256f := areionpq.SLHDSAAsuraSign256f(&slhAsuraSK256f, msg33[:], &opt32)
+	printHex("SLHDSAAsura256f_PK", slhAsuraPK256f[:])
+	printHex("SLHDSAAsura256f_SK", slhAsuraSK256f[:])
+	printHex("SLHDSAAsura256f_Sig", slhAsuraSig256f[:])
+	printBool("SLHDSAAsura256f_Verify", areionpq.SLHDSAAsuraVerify256f(&slhAsuraPK256f, msg33[:], &slhAsuraSig256f))
+
+	if fullMode {
+		fillPattern(slhSeed48[:], 0x9E)
+		fillPattern(msg33[:], 0x9F)
+		fillPattern(opt16[:], 0xA0)
+		slhAsuraPK128s, slhAsuraSK128s := areionpq.SLHDSAAsuraKeygen128s(&slhSeed48)
+		slhAsuraSig128s := areionpq.SLHDSAAsuraSign128s(&slhAsuraSK128s, msg33[:], &opt16)
+		printHex("SLHDSAAsura128s_PK", slhAsuraPK128s[:])
+		printHex("SLHDSAAsura128s_SK", slhAsuraSK128s[:])
+		printHex("SLHDSAAsura128s_Sig", slhAsuraSig128s[:])
+		printBool("SLHDSAAsura128s_Verify", areionpq.SLHDSAAsuraVerify128s(&slhAsuraPK128s, msg33[:], &slhAsuraSig128s))
+
+		fillPattern(slhSeed96[:], 0xA1)
+		fillPattern(msg33[:], 0xA2)
+		fillPattern(opt32[:], 0xA3)
+		slhAsuraPK256s, slhAsuraSK256s := areionpq.SLHDSAAsuraKeygen256s(&slhSeed96)
+		slhAsuraSig256s := areionpq.SLHDSAAsuraSign256s(&slhAsuraSK256s, msg33[:], &opt32)
+		printHex("SLHDSAAsura256s_PK", slhAsuraPK256s[:])
+		printHex("SLHDSAAsura256s_SK", slhAsuraSK256s[:])
+		printHex("SLHDSAAsura256s_Sig", slhAsuraSig256s[:])
+		printBool("SLHDSAAsura256s_Verify", areionpq.SLHDSAAsuraVerify256s(&slhAsuraPK256s, msg33[:], &slhAsuraSig256s))
+	}
+
+	var asuraSivKey [64]byte
+	var asuraSivNonce [32]byte
+	var asuraSivAD [300]byte
+	var asuraSivPTShort [19]byte
+	var asuraSivPTFull [333]byte
+	fillPattern(asuraSivKey[:], 0xA4)
+	fillPattern(asuraSivNonce[:], 0xA5)
+	fillPattern(asuraSivAD[:], 0xA6)
+	fillPattern(asuraSivPTShort[:], 0xA7)
+	fillPattern(asuraSivPTFull[:], 0xA8)
+	_, asuraEmptyTag := areionpq.AsuraSIVEncrypt(&asuraSivKey, &asuraSivNonce, nil, nil)
+	printHex("AsuraSIV_Empty_Tag", asuraEmptyTag[:])
+	asuraShortCT, asuraShortTag := areionpq.AsuraSIVEncrypt(&asuraSivKey, &asuraSivNonce, asuraSivAD[0:47], asuraSivPTShort[:])
+	printHex("AsuraSIV_Short_CT", asuraShortCT)
+	printHex("AsuraSIV_Short_Tag", asuraShortTag[:])
+	_, asuraShortOK := areionpq.AsuraSIVDecrypt(&asuraSivKey, &asuraSivNonce, asuraSivAD[0:47], asuraShortCT, &asuraShortTag)
+	printBool("AsuraSIV_Short_OK", asuraShortOK)
+	asuraFullCT, asuraFullTag := areionpq.AsuraSIVEncrypt(&asuraSivKey, &asuraSivNonce, asuraSivAD[:], asuraSivPTFull[:])
+	printHex("AsuraSIV_Full_CT", asuraFullCT)
+	printHex("AsuraSIV_Full_Tag", asuraFullTag[:])
+	_, asuraFullOK := areionpq.AsuraSIVDecrypt(&asuraSivKey, &asuraSivNonce, asuraSivAD[:], asuraFullCT, &asuraFullTag)
+	printBool("AsuraSIV_Full_OK", asuraFullOK)
+
+	hpkeAsuraKey, hpkeAsuraNonce := areionpq.HPKEAsuraDeriveKeys(&hpkeShared, hpkeInfo[:])
+	printHex("HPKEAsuraDeriveKeys_Key", hpkeAsuraKey[:])
+	printHex("HPKEAsuraDeriveKeys_Nonce", hpkeAsuraNonce[:])
+	hpkeAsuraCT, hpkeAsuraTag := areionpq.HPKEAsuraSealDet(&hpkeShared, hpkeInfo[:], 0x0102030405060708, hpkeAD[:], hpkePT[:])
+	printHex("HPKEAsuraSealDet_CT", hpkeAsuraCT)
+	printHex("HPKEAsuraSealDet_Tag", hpkeAsuraTag[:])
+	_, hpkeAsuraOK := areionpq.HPKEAsuraOpenDet(&hpkeShared, hpkeInfo[:], 0x0102030405060708, hpkeAD[:], hpkeAsuraCT, &hpkeAsuraTag)
+	printBool("HPKEAsuraOpenDet_OK", hpkeAsuraOK)
+
 	fmt.Printf("_meta_tier=%s\n", areionpq.Tier())
 	fmt.Printf("_meta_tier_code=%d\n", areionpq.TierCode())
 }
@@ -457,9 +605,10 @@ def main() -> int:
             shutil.copy(GO_REPO / "go.sum", go_mod_dir / "go.sum")
         (go_mod_dir / "main.go").write_text(GO_DUMPER_SRC, encoding="utf-8")
 
-        subprocess.run(["go", "mod", "tidy"], cwd=go_mod_dir, check=True)
+        go_env = {**os.environ, "GOWORK": "off"}
+        subprocess.run(["go", "mod", "tidy"], cwd=go_mod_dir, env=go_env, check=True)
         go_bin_x86 = tmp / "godump_x86"
-        subprocess.run(["go", "build", "-o", str(go_bin_x86), "."], cwd=go_mod_dir, check=True)
+        subprocess.run(["go", "build", "-o", str(go_bin_x86), "."], cwd=go_mod_dir, env=go_env, check=True)
 
         x86_tiers = ["purec", "aesni", "vex", "vaesavx2", "avx512"]
         for tier in x86_tiers:
@@ -500,6 +649,7 @@ def main() -> int:
         pq_c_srcs = [
             "constants.c", "cpu.c", "cpu_amd64.c", "cpu_arm64.c", "cpu_other.c",
             "areion_pq_purec.c", "areion_pq_amd64.c", "areion_pq_arm64.c", "areion_pq_other.c",
+            "asura_pq_purec.c", "asura_pq_amd64.c", "asura_pq_arm64.c", "asura_pq_other.c",
             "areion_pq_test.c",
         ]
 
@@ -513,12 +663,13 @@ def main() -> int:
                     *[str(AREION_C_REPO / s) for s in areion_arm64_asm_srcs],
                     *[str(C_REPO / s) for s in pq_c_srcs],
                     str(C_REPO / "areion_pq_arm64.S"),
+                    str(C_REPO / "asura_pq_arm64.S"),
                     "-o", str(c_bin_arm64),
                 ],
                 check=True,
             )
             go_bin_arm64 = tmp / "godump_arm64"
-            env = dict(**subprocess.os.environ, GOOS="linux", GOARCH="arm64", CGO_ENABLED="0")
+            env = {**os.environ, "GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
             subprocess.run(["go", "build", "-o", str(go_bin_arm64), "."], cwd=go_mod_dir, env=env, check=True)
 
             for tier in ["purec", "arm64"]:
@@ -565,7 +716,7 @@ def main() -> int:
                 check=True,
             )
             go_bin_s390x = tmp / "godump_s390x"
-            env = dict(**subprocess.os.environ, GOOS="linux", GOARCH="s390x", CGO_ENABLED="0")
+            env = {**os.environ, "GOWORK": "off", "GOOS": "linux", "GOARCH": "s390x", "CGO_ENABLED": "0"}
             subprocess.run(["go", "build", "-o", str(go_bin_s390x), "."], cwd=go_mod_dir, env=env, check=True)
 
             c_proc = subprocess.run(

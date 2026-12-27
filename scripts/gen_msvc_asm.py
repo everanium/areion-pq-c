@@ -167,7 +167,9 @@ def convert_att_op_to_masm(op: str, ptr_prefix: str) -> str:
     return op
 
 
-def translate_s_to_masm(s_filename: str, msvc_filename: str, check_only: bool = False) -> None:
+def translate_s_to_masm(
+    s_filename: str, msvc_filename: str, externs: list[str], check_only: bool = False
+) -> None:
     s_path = C_REPO / s_filename
     if not s_path.exists():
         return
@@ -182,12 +184,14 @@ def translate_s_to_masm(s_filename: str, msvc_filename: str, check_only: bool = 
         "; Copyright (c) 2026 Andrey Kuvshinov",
         "; SPDX-License-Identifier: Apache-2.0 OR MIT",
         "",
-        "EXTERN areion_pq_rc_p1:BYTE",
-        "EXTERN areion_pq_rc_p2:BYTE",
+    ]
+    for sym in externs:
+        masm_lines.append(f"EXTERN {sym}:BYTE")
+    masm_lines.extend([
         "",
         ".code",
         "",
-    ]
+    ])
 
     for fname, body in funcs:
         win_lines = eval_win64_lines(body)
@@ -242,7 +246,9 @@ def translate_s_to_masm(s_filename: str, msvc_filename: str, check_only: bool = 
         out_path.write_text(content, encoding="utf-8")
 
 
-def translate_arm64_s_to_armasm(s_filename: str, msvc_filename: str, check_only: bool = False) -> None:
+def translate_arm64_s_to_armasm(
+    s_filename: str, msvc_filename: str, externs: list[str], check_only: bool = False
+) -> None:
     s_path = C_REPO / s_filename
     if not s_path.exists():
         return
@@ -258,10 +264,10 @@ def translate_arm64_s_to_armasm(s_filename: str, msvc_filename: str, check_only:
         "; SPDX-License-Identifier: Apache-2.0 OR MIT",
         "",
         "    AREA |.text|, CODE, READONLY, ALIGN=4",
-        "    IMPORT areion_pq_rc_p1",
-        "    IMPORT areion_pq_rc_p2",
-        "",
     ]
+    for sym in externs:
+        armasm_lines.append(f"    IMPORT {sym}")
+    armasm_lines.append("")
 
     for fname, body in funcs:
         armasm_lines.extend([
@@ -321,12 +327,16 @@ def translate_arm64_s_to_armasm(s_filename: str, msvc_filename: str, check_only:
 def main() -> int:
     check_only = "--check" in sys.argv[1:]
     (C_REPO / "msvc").mkdir(parents=True, exist_ok=True)
-    translate_s_to_masm("areion_pq_amd64.S", "areion_pq_amd64.asm", check_only=check_only)
-    translate_arm64_s_to_armasm("areion_pq_arm64.S", "areion_pq_arm64.asm", check_only=check_only)
+    pq_externs = ["areion_pq_rc_p1", "areion_pq_rc_p2"]
+    asura_externs = ["asuraRoundConstants", "asuraConsts", "asuraGFConsts"]
+    translate_s_to_masm("areion_pq_amd64.S", "areion_pq_amd64.asm", pq_externs, check_only=check_only)
+    translate_s_to_masm("asura_pq_amd64.S", "asura_pq_amd64.asm", asura_externs, check_only=check_only)
+    translate_arm64_s_to_armasm("areion_pq_arm64.S", "areion_pq_arm64.asm", pq_externs, check_only=check_only)
+    translate_arm64_s_to_armasm("asura_pq_arm64.S", "asura_pq_arm64.asm", asura_externs, check_only=check_only)
     if check_only:
-        print("OK: All MSVC (msvc/areion_pq_*.asm) assembly files are in sync with .S sources.")
+        print("OK: All MSVC (msvc/*_pq_*.asm) assembly files are in sync with .S sources.")
     else:
-        print("OK: Generated all MSVC (msvc/areion_pq_*.asm) assembly files from .S sources.")
+        print("OK: Generated all MSVC (msvc/*_pq_*.asm) assembly files from .S sources.")
     return 0
 
 

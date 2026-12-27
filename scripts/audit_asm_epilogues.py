@@ -51,6 +51,8 @@ SKIP_FUNCS = {
 EXPECTED_X86_KERNELS = [
     "areion_pq_extract_witness256_aesni",
     "areion_pq_extract_witness256_vex",
+    "areion_pq_extract_witness_asura256_aesni",
+    "areion_pq_extract_witness_asura256_vex",
     "areion_pq_gf128_mul_pclmul",
     "areion_pq_gf128_mul_vpclmul",
     "areion_pq_gf128_polymac_pclmul",
@@ -62,6 +64,7 @@ EXPECTED_X86_KERNELS = [
 
 EXPECTED_ARM64_KERNELS = [
     "areion_pq_extract_witness256_arm64",
+    "areion_pq_extract_witness_asura256_arm64",
     "areion_pq_gf128_mul_pmull",
     "areion_pq_gf128_polymac_pmull",
     "areion_pq_vole_xor_row_neon",
@@ -128,17 +131,10 @@ def split_body_and_epilogue(lines: list[str], zero_re: re.Pattern[str]) -> tuple
 
 
 def audit_c_amd64_S_and_masm() -> int:
-    s_name = "areion_pq_amd64.S"
-    masm_name = "areion_pq_amd64.asm"
-    s_text = strip_c_comments((C_DIR / s_name).read_text(encoding="utf-8"))
-    masm_text = (C_DIR / "msvc" / masm_name).read_text(encoding="utf-8")
-
-    s_blocks = re.findall(r"AREION_FUNC_START\((\w+)\)(.*?)AREION_FUNC_END\(\1\)", s_text, flags=re.S)
-    masm_blocks = re.findall(r"(\w+)\s+PROC\b(.*?)\1\s+ENDP", masm_text, flags=re.S)
-    assert [b[0] for b in s_blocks] == [b[0] for b in masm_blocks], (
-        f"Function list mismatch between {s_name} and {masm_name}"
-    )
-
+    pairs = [
+        ("areion_pq_amd64.S", "areion_pq_amd64.asm"),
+        ("asura_pq_amd64.S", "asura_pq_amd64.asm"),
+    ]
     att_zero_re = re.compile(
         r"^(?:(?:pxor|vpxor|vpxord|vpxorq)\s+%[xyz]mm(\d+),\s*%[xyz]mm\1(?:,\s*%[xyz]mm\1)?|"
         r"xorq\s+%(rax|rcx|rdx|rsi|rdi|r8|r9|r10|r11),\s*%\2)$"
@@ -151,182 +147,213 @@ def audit_c_amd64_S_and_masm() -> int:
     total_s = 0
     total_masm = 0
     found_x86 = set()
-    for (fn, s_body), (_, m_body) in zip(s_blocks, masm_blocks):
-        if fn in SKIP_FUNCS:
-            continue
-        total_s += 1
-        total_masm += 1
-        if fn in EXPECTED_X86_KERNELS:
-            found_x86.add(fn)
+    for s_name, masm_name in pairs:
+        s_text = strip_c_comments((C_DIR / s_name).read_text(encoding="utf-8"))
+        masm_text = (C_DIR / "msvc" / masm_name).read_text(encoding="utf-8")
 
-        for forbidden in ("rbx", "rbp", "r12", "r13", "r14", "r15"):
-            assert not re.search(rf"\b{forbidden}\b", s_body), f"{s_name}:{fn} touches callee-saved %{forbidden}"
-            assert not re.search(rf"\b{forbidden}\b", m_body), f"{masm_name}:{fn} touches callee-saved {forbidden}"
+        s_blocks = re.findall(r"AREION_FUNC_START\((\w+)\)(.*?)AREION_FUNC_END\(\1\)", s_text, flags=re.S)
+        masm_blocks = re.findall(r"(\w+)\s+PROC\b(.*?)\1\s+ENDP", masm_text, flags=re.S)
+        assert [b[0] for b in s_blocks] == [b[0] for b in masm_blocks], (
+            f"Function list mismatch between {s_name} and {masm_name}"
+        )
 
-        touched_xmm_win = sorted(set(int(x) for x in re.findall(r"\b[xyz]mm(\d+)\b", m_body) if 6 <= int(x) <= 15))
-        touched_gpr_win = [g for g in ("rsi", "rdi") if re.search(rf"\b{g}\b", m_body)]
-        if touched_xmm_win or touched_gpr_win:
-            m_sub = re.search(r"sub rsp, (\d+)", m_body)
-            m_add = re.search(r"add rsp, (\d+)", m_body)
-            assert m_sub and m_add and m_sub.group(1) == m_add.group(1), f"{masm_name}:{fn} mismatched rsp sub/add"
-            frame_sz = int(m_sub.group(1))
-            assert frame_sz % 16 == 8, f"{masm_name}:{fn} Win64 frame size {frame_sz} does not align RSP to 16 bytes"
-            for x in touched_xmm_win:
-                m_save = re.search(rf"v?movdqu XMMWORD PTR \[rsp(?:\s*\+\s*(\d+))?\], xmm{x}\b", m_body)
-                assert m_save, f"{masm_name}:{fn} missing Win64 save for xmm{x}"
-                off = int(m_save.group(1) or 0)
-                if off == 0:
-                    assert re.search(rf"v?movdqu xmm{x}, XMMWORD PTR \[rsp(?:\s*\+\s*0)?\]", m_body), (
-                        f"{masm_name}:{fn} missing restore for xmm{x}"
+        for (fn, s_body), (_, m_body) in zip(s_blocks, masm_blocks):
+            if fn in SKIP_FUNCS:
+                continue
+            total_s += 1
+            total_masm += 1
+            if fn in EXPECTED_X86_KERNELS:
+                found_x86.add(fn)
+
+            for forbidden in ("rbx", "rbp", "r12", "r13", "r14", "r15"):
+                assert not re.search(rf"\b{forbidden}\b", s_body), f"{s_name}:{fn} touches callee-saved %{forbidden}"
+                assert not re.search(rf"\b{forbidden}\b", m_body), f"{masm_name}:{fn} touches callee-saved {forbidden}"
+
+            touched_xmm_win = sorted(set(int(x) for x in re.findall(r"\b[xyz]mm(\d+)\b", m_body) if 6 <= int(x) <= 15))
+            touched_gpr_win = [g for g in ("rsi", "rdi") if re.search(rf"\b{g}\b", m_body)]
+            if touched_xmm_win or touched_gpr_win:
+                m_sub = re.search(r"sub rsp, (\d+)", m_body)
+                m_add = re.search(r"add rsp, (\d+)", m_body)
+                assert m_sub and m_add and m_sub.group(1) == m_add.group(1), f"{masm_name}:{fn} mismatched rsp sub/add"
+                frame_sz = int(m_sub.group(1))
+                assert frame_sz % 16 == 8, f"{masm_name}:{fn} Win64 frame size {frame_sz} does not align RSP to 16 bytes"
+                for x in touched_xmm_win:
+                    m_save = re.search(rf"v?movdqu XMMWORD PTR \[rsp(?:\s*\+\s*(\d+))?\], xmm{x}\b", m_body)
+                    assert m_save, f"{masm_name}:{fn} missing Win64 save for xmm{x}"
+                    off = int(m_save.group(1) or 0)
+                    if off == 0:
+                        assert re.search(rf"v?movdqu xmm{x}, XMMWORD PTR \[rsp(?:\s*\+\s*0)?\]", m_body), (
+                            f"{masm_name}:{fn} missing restore for xmm{x}"
+                        )
+                        assert re.search(r"mov QWORD PTR \[rsp(?:\s*\+\s*0)?\], 0", m_body), (
+                            f"{masm_name}:{fn} missing low QWORD stack wipe for xmm{x}"
+                        )
+                    else:
+                        assert re.search(rf"v?movdqu xmm{x}, XMMWORD PTR \[rsp \+ {off}\]", m_body), (
+                            f"{masm_name}:{fn} missing restore for xmm{x}"
+                        )
+                        assert f"mov QWORD PTR [rsp + {off}], 0" in m_body, (
+                            f"{masm_name}:{fn} missing low QWORD stack wipe for xmm{x}"
+                        )
+                    assert f"mov QWORD PTR [rsp + {off + 8}], 0" in m_body, (
+                        f"{masm_name}:{fn} missing high QWORD stack wipe for xmm{x}"
                     )
-                    assert re.search(r"mov QWORD PTR \[rsp(?:\s*\+\s*0)?\], 0", m_body), (
-                        f"{masm_name}:{fn} missing low QWORD stack wipe for xmm{x}"
-                    )
-                else:
-                    assert re.search(rf"v?movdqu xmm{x}, XMMWORD PTR \[rsp \+ {off}\]", m_body), (
-                        f"{masm_name}:{fn} missing restore for xmm{x}"
-                    )
-                    assert f"mov QWORD PTR [rsp + {off}], 0" in m_body, (
-                        f"{masm_name}:{fn} missing low QWORD stack wipe for xmm{x}"
-                    )
-                assert f"mov QWORD PTR [rsp + {off + 8}], 0" in m_body, (
-                    f"{masm_name}:{fn} missing high QWORD stack wipe for xmm{x}"
+                for g in touched_gpr_win:
+                    m_save = re.search(rf"mov QWORD PTR \[rsp(?:\s*\+\s*(\d+))?\], {g}\b", m_body)
+                    assert m_save, f"{masm_name}:{fn} missing Win64 save for {g}"
+                    off = int(m_save.group(1) or 0)
+                    if off == 0:
+                        assert re.search(rf"mov {g}, QWORD PTR \[rsp(?:\s*\+\s*0)?\]", m_body), (
+                            f"{masm_name}:{fn} missing Win64 restore for {g}"
+                        )
+                        assert re.search(r"mov QWORD PTR \[rsp(?:\s*\+\s*0)?\], 0", m_body), (
+                            f"{masm_name}:{fn} missing Win64 stack wipe for {g}"
+                        )
+                    else:
+                        assert f"mov {g}, QWORD PTR [rsp + {off}]" in m_body, f"{masm_name}:{fn} missing Win64 restore for {g}"
+                        assert f"mov QWORD PTR [rsp + {off}], 0" in m_body, f"{masm_name}:{fn} missing Win64 stack wipe for {g}"
+
+            for abi_label, is_win64 in (("SysV", False), ("_WIN64", True)):
+                abi_lines = eval_abi_lines(s_body, is_win64)
+                core_txt, epi_txt = split_body_and_epilogue(abi_lines, att_zero_re)
+                all_vec = set(int(x) for x in re.findall(r"%[xyz]mm(\d+)\b", core_txt))
+                zeroed_vec = set(
+                    int(m.group(1))
+                    for m in re.finditer(r"\b(?:pxor|vpxor|vpxord|vpxorq)\s+%[xyz]mm(\d+),\s*%[xyz]mm\1(?:,\s*%[xyz]mm\1)?\b", epi_txt)
                 )
-            for g in touched_gpr_win:
-                m_save = re.search(rf"mov QWORD PTR \[rsp(?:\s*\+\s*(\d+))?\], {g}\b", m_body)
-                assert m_save, f"{masm_name}:{fn} missing Win64 save for {g}"
-                off = int(m_save.group(1) or 0)
-                if off == 0:
-                    assert re.search(rf"mov {g}, QWORD PTR \[rsp(?:\s*\+\s*0)?\]", m_body), (
-                        f"{masm_name}:{fn} missing Win64 restore for {g}"
-                    )
-                    assert re.search(r"mov QWORD PTR \[rsp(?:\s*\+\s*0)?\], 0", m_body), (
-                        f"{masm_name}:{fn} missing Win64 stack wipe for {g}"
-                    )
-                else:
-                    assert f"mov {g}, QWORD PTR [rsp + {off}]" in m_body, f"{masm_name}:{fn} missing Win64 restore for {g}"
-                    assert f"mov QWORD PTR [rsp + {off}], 0" in m_body, f"{masm_name}:{fn} missing Win64 stack wipe for {g}"
+                unzero_v = sorted(all_vec - zeroed_vec)
+                extra_v = sorted(zeroed_vec - all_vec)
+                assert not unzero_v and not extra_v, (
+                    f"{s_name}:{fn} [{abi_label}] vector parity mismatch: unzero_v={unzero_v}, extra_v={extra_v}"
+                )
 
-        for abi_label, is_win64 in (("SysV", False), ("_WIN64", True)):
-            abi_lines = eval_abi_lines(s_body, is_win64)
-            core_txt, epi_txt = split_body_and_epilogue(abi_lines, att_zero_re)
-            all_vec = set(int(x) for x in re.findall(r"%[xyz]mm(\d+)\b", core_txt))
-            zeroed_vec = set(
+                all_gpr = set(X86_GPR_MAP[r] for r in re.findall(rf"%({X86_GPR_RE})\b", core_txt))
+                zeroed_gpr = set(
+                    m.group(1)
+                    for m in re.finditer(r"\bxorq\s+%(rax|rcx|rdx|rsi|rdi|r8|r9|r10|r11),\s*%\1\b", epi_txt)
+                )
+                unzero_g = sorted(all_gpr - zeroed_gpr)
+                extra_g = sorted(zeroed_gpr - all_gpr)
+                assert not unzero_g and not extra_g, (
+                    f"{s_name}:{fn} [{abi_label}] GPR parity mismatch: unzero_g={unzero_g}, extra_g={extra_g}"
+                )
+                if s_name == "asura_pq_amd64.S":
+                    if is_win64:
+                        win_nv_xmm = sorted(v for v in all_vec if 6 <= v <= 15)
+                        win_nv_gpr = sorted(g for g in all_gpr if g in ("rsi", "rdi"))
+                        assert not win_nv_xmm and not win_nv_gpr, (
+                            f"{s_name}:{fn} [_WIN64] touches non-volatile regs in $0 frame: xmm={win_nv_xmm}, gpr={win_nv_gpr}"
+                        )
+                    else:
+                        rip_loads = re.findall(r"AREION_SYM\(\w+\)\(%rip\)", core_txt)
+                        assert len(rip_loads) == 16, (
+                            f"{s_name}:{fn} [SysV] expected 16 preloaded RIP-relative table loads, got {len(rip_loads)}"
+                        )
+                        if fn.endswith("_vex"):
+                            assert not re.search(r"\bvmovdqa\b", core_txt), (
+                                f"{s_name}:{fn} [SysV] contains redundant vmovdqa move"
+                            )
+
+            m_lines = [l.strip() for l in m_body.splitlines() if l.strip()]
+            m_core_txt, m_epi_txt = split_body_and_epilogue(m_lines[1:], masm_zero_re)
+            m_all_vec = set(int(x) for x in re.findall(r"\b[xyz]mm(\d+)\b", m_core_txt))
+            m_zeroed_vec = set(
                 int(m.group(1))
-                for m in re.finditer(r"\b(?:pxor|vpxor|vpxord|vpxorq)\s+%[xyz]mm(\d+),\s*%[xyz]mm\1(?:,\s*%[xyz]mm\1)?\b", epi_txt)
+                for m in re.finditer(r"\b(?:pxor|vpxor|vpxord|vpxorq)\s+[xyz]mm(\d+),\s*[xyz]mm\1(?:,\s*[xyz]mm\1)?\b", m_epi_txt)
             )
-            unzero_v = sorted(all_vec - zeroed_vec)
-            extra_v = sorted(zeroed_vec - all_vec)
-            assert not unzero_v and not extra_v, (
-                f"{s_name}:{fn} [{abi_label}] vector parity mismatch: unzero_v={unzero_v}, extra_v={extra_v}"
+            assert m_all_vec == m_zeroed_vec, (
+                f"{masm_name}:{fn} vector parity mismatch: unzero_v={sorted(m_all_vec - m_zeroed_vec)}, extra_v={sorted(m_zeroed_vec - m_all_vec)}"
             )
-
-            all_gpr = set(X86_GPR_MAP[r] for r in re.findall(rf"%({X86_GPR_RE})\b", core_txt))
-            zeroed_gpr = set(
+            m_all_gpr = set(X86_GPR_MAP[r] for r in re.findall(rf"\b({X86_GPR_RE})\b", m_core_txt))
+            m_zeroed_gpr = set(
                 m.group(1)
-                for m in re.finditer(r"\bxorq\s+%(rax|rcx|rdx|rsi|rdi|r8|r9|r10|r11),\s*%\1\b", epi_txt)
+                for m in re.finditer(r"\bxor\s+(rax|rcx|rdx|rsi|rdi|r8|r9|r10|r11),\s*\1\b", m_epi_txt)
             )
-            unzero_g = sorted(all_gpr - zeroed_gpr)
-            extra_g = sorted(zeroed_gpr - all_gpr)
-            assert not unzero_g and not extra_g, (
-                f"{s_name}:{fn} [{abi_label}] GPR parity mismatch: unzero_g={unzero_g}, extra_g={extra_g}"
+            assert m_all_gpr == m_zeroed_gpr, (
+                f"{masm_name}:{fn} GPR parity mismatch: unzero_g={sorted(m_all_gpr - m_zeroed_gpr)}, extra_g={sorted(m_zeroed_gpr - m_all_gpr)}"
             )
 
-        m_lines = [l.strip() for l in m_body.splitlines() if l.strip()]
-        m_core_txt, m_epi_txt = split_body_and_epilogue(m_lines[1:], masm_zero_re)
-        m_all_vec = set(int(x) for x in re.findall(r"\b[xyz]mm(\d+)\b", m_core_txt))
-        m_zeroed_vec = set(
-            int(m.group(1))
-            for m in re.finditer(r"\b(?:pxor|vpxor|vpxord|vpxorq)\s+[xyz]mm(\d+),\s*[xyz]mm\1(?:,\s*[xyz]mm\1)?\b", m_epi_txt)
-        )
-        assert m_all_vec == m_zeroed_vec, (
-            f"{masm_name}:{fn} vector parity mismatch: unzero_v={sorted(m_all_vec - m_zeroed_vec)}, extra_v={sorted(m_zeroed_vec - m_all_vec)}"
-        )
-        m_all_gpr = set(X86_GPR_MAP[r] for r in re.findall(rf"\b({X86_GPR_RE})\b", m_core_txt))
-        m_zeroed_gpr = set(
-            m.group(1)
-            for m in re.finditer(r"\bxor\s+(rax|rcx|rdx|rsi|rdi|r8|r9|r10|r11),\s*\1\b", m_epi_txt)
-        )
-        assert m_all_gpr == m_zeroed_gpr, (
-            f"{masm_name}:{fn} GPR parity mismatch: unzero_g={sorted(m_all_gpr - m_zeroed_gpr)}, extra_g={sorted(m_zeroed_gpr - m_all_gpr)}"
-        )
-
-        uses_wide_vec = bool(re.search(r"\b[yz]mm\d+\b|\bxmm(?:1[6-9]|2\d|3[01])\b", m_body))
-        assert m_lines[0] == "db 0F3h, 00Fh, 01Eh, 0FAh ; endbr64", (
-            f"{masm_name}:{fn} does not start with endbr64 (got {m_lines[0]})"
-        )
-        assert m_lines[-1] == "ret", f"{masm_name}:{fn} does not end with ret"
-        if uses_wide_vec:
-            assert m_lines[-2] == "vzeroupper", (
-                f"{masm_name}:{fn} does not have vzeroupper immediately before ret (got {m_lines[-2]})"
+            uses_wide_vec = bool(re.search(r"\b[yz]mm\d+\b|\bxmm(?:1[6-9]|2\d|3[01])\b", m_body))
+            assert m_lines[0] == "db 0F3h, 00Fh, 01Eh, 0FAh ; endbr64", (
+                f"{masm_name}:{fn} does not start with endbr64 (got {m_lines[0]})"
             )
+            assert m_lines[-1] == "ret", f"{masm_name}:{fn} does not end with ret"
+            if uses_wide_vec:
+                assert m_lines[-2] == "vzeroupper", (
+                    f"{masm_name}:{fn} does not have vzeroupper immediately before ret (got {m_lines[-2]})"
+                )
 
     assert found_x86 == set(EXPECTED_X86_KERNELS), (
         f"Missing x86 PQ kernels: {set(EXPECTED_X86_KERNELS) - found_x86}"
     )
     print(
-        f"OK [C amd64 .S & msvc/{masm_name}]: Audited {total_s} .S functions (SysV + _WIN64) and {total_masm} MASM PROC functions. "
+        f"OK [C amd64 .S & msvc/*_pq_amd64.asm]: Audited {total_s} .S functions (SysV + _WIN64) and {total_masm} MASM PROC functions. "
         f"100% ABI & epilogue clean (unzero_v=0, extra_v=0, unzero_g=0, extra_g=0)."
     )
     return total_s
 
 
 def audit_c_arm64_S_and_armasm() -> int:
-    s_text = strip_c_comments((C_DIR / "areion_pq_arm64.S").read_text(encoding="utf-8"))
-    m_text = (C_DIR / "msvc" / "areion_pq_arm64.asm").read_text(encoding="utf-8")
-
-    s_blocks = re.findall(r"AREION_FUNC_START\((\w+)\)(.*?)AREION_FUNC_END\(\1\)", s_text, flags=re.S)
-    m_blocks = re.findall(r"(\w+)\s+PROC\b(.*?)ENDP", m_text, flags=re.S)
-    assert [b[0] for b in s_blocks] == [b[0] for b in m_blocks], (
-        "Function list mismatch between areion_pq_arm64.S and msvc/areion_pq_arm64.asm"
-    )
-
+    pairs = [
+        ("areion_pq_arm64.S", "areion_pq_arm64.asm"),
+        ("asura_pq_arm64.S", "asura_pq_arm64.asm"),
+    ]
     arm_zero_re = re.compile(
         r"^(?:eor\s+v(\d+)\.16b,\s*v\1\.16b,\s*v\1\.16b|mov\s+x(\d+),\s*xzr)$"
     )
 
     total = 0
     found_arm64 = set()
-    for (fn, s_body), (_, m_body) in zip(s_blocks, m_blocks):
-        if fn in SKIP_FUNCS:
-            continue
-        total += 1
-        if fn in EXPECTED_ARM64_KERNELS:
-            found_arm64.add(fn)
-        for r in range(18, 31):
-            assert not re.search(rf"\b[xw]{r}\b", s_body), f"areion_pq_arm64.S:{fn} touches x{r}/w{r}"
-            assert not re.search(rf"\b[xw]{r}\b", m_body), f"msvc/areion_pq_arm64.asm:{fn} touches x{r}/w{r}"
+    for s_name, m_name in pairs:
+        s_text = strip_c_comments((C_DIR / s_name).read_text(encoding="utf-8"))
+        m_text = (C_DIR / "msvc" / m_name).read_text(encoding="utf-8")
 
-        touched_v_callee = sorted(set(int(v) for v in re.findall(r"\b[vdq](\d+)\b", s_body) if 8 <= int(v) <= 15))
-        assert not touched_v_callee, f"areion_pq_arm64.S:{fn} touches callee-saved v8..v15: {touched_v_callee}"
-        assert not re.search(r"\b(?:sub|add)\s+sp,\s*sp\b", s_body), f"areion_pq_arm64.S:{fn} allocates stack frame"
+        s_blocks = re.findall(r"AREION_FUNC_START\((\w+)\)(.*?)AREION_FUNC_END\(\1\)", s_text, flags=re.S)
+        m_blocks = re.findall(r"(\w+)\s+PROC\b(.*?)ENDP", m_text, flags=re.S)
+        assert [b[0] for b in s_blocks] == [b[0] for b in m_blocks], (
+            f"Function list mismatch between {s_name} and msvc/{m_name}"
+        )
 
-        for src_label, body_txt in (("areion_pq_arm64.S", s_body), ("msvc/areion_pq_arm64.asm", m_body)):
-            lines = [l.strip() for l in body_txt.splitlines() if l.strip() and not l.strip().startswith("hint")]
-            core_txt, epi_txt = split_body_and_epilogue(lines, arm_zero_re)
-            all_v = set(int(v) for v in re.findall(r"\bv(\d+)\b", core_txt))
-            zeroed_v = set(
-                int(m.group(1))
-                for m in re.finditer(r"\beor\s+v(\d+)\.16b,\s*v\1\.16b,\s*v\1\.16b\b", epi_txt)
-            )
-            assert all_v == zeroed_v, (
-                f"{src_label}:{fn} V-reg parity mismatch: unzero_v={sorted(all_v - zeroed_v)}, extra_v={sorted(zeroed_v - all_v)}"
-            )
+        for (fn, s_body), (_, m_body) in zip(s_blocks, m_blocks):
+            if fn in SKIP_FUNCS:
+                continue
+            total += 1
+            if fn in EXPECTED_ARM64_KERNELS:
+                found_arm64.add(fn)
+            for r in range(18, 31):
+                assert not re.search(rf"\b[xw]{r}\b", s_body), f"{s_name}:{fn} touches x{r}/w{r}"
+                assert not re.search(rf"\b[xw]{r}\b", m_body), f"msvc/{m_name}:{fn} touches x{r}/w{r}"
 
-            all_x = set(int(r) for r in re.findall(r"\b[xw](\d+)\b", core_txt))
-            zeroed_x = set(
-                int(m.group(1))
-                for m in re.finditer(r"\bmov\s+x(\d+),\s*xzr\b", epi_txt)
-            )
-            assert all_x == zeroed_x, (
-                f"{src_label}:{fn} X-reg parity mismatch: unzero_g={sorted(all_x - zeroed_x)}, extra_g={sorted(zeroed_x - all_x)}"
-            )
+            touched_v_callee = sorted(set(int(v) for v in re.findall(r"\b[vdq](\d+)\b", s_body) if 8 <= int(v) <= 15))
+            assert not touched_v_callee, f"{s_name}:{fn} touches callee-saved v8..v15: {touched_v_callee}"
+            assert not re.search(r"\b(?:sub|add)\s+sp,\s*sp\b", s_body), f"{s_name}:{fn} allocates stack frame"
+
+            for src_label, body_txt in ((s_name, s_body), (f"msvc/{m_name}", m_body)):
+                lines = [l.strip() for l in body_txt.splitlines() if l.strip() and not l.strip().startswith("hint")]
+                core_txt, epi_txt = split_body_and_epilogue(lines, arm_zero_re)
+                all_v = set(int(v) for v in re.findall(r"\bv(\d+)\b", core_txt))
+                zeroed_v = set(
+                    int(m.group(1))
+                    for m in re.finditer(r"\beor\s+v(\d+)\.16b,\s*v\1\.16b,\s*v\1\.16b\b", epi_txt)
+                )
+                assert all_v == zeroed_v, (
+                    f"{src_label}:{fn} V-reg parity mismatch: unzero_v={sorted(all_v - zeroed_v)}, extra_v={sorted(zeroed_v - all_v)}"
+                )
+
+                all_x = set(int(r) for r in re.findall(r"\b[xw](\d+)\b", core_txt))
+                zeroed_x = set(
+                    int(m.group(1))
+                    for m in re.finditer(r"\bmov\s+x(\d+),\s*xzr\b", epi_txt)
+                )
+                assert all_x == zeroed_x, (
+                    f"{src_label}:{fn} X-reg parity mismatch: unzero_g={sorted(all_x - zeroed_x)}, extra_g={sorted(zeroed_x - all_x)}"
+                )
 
     assert found_arm64 == set(EXPECTED_ARM64_KERNELS), (
         f"Missing arm64 PQ kernels: {set(EXPECTED_ARM64_KERNELS) - found_arm64}"
     )
     print(
-        f"OK [C arm64 .S & msvc/areion_pq_arm64.asm]: Audited {total} functions. "
+        f"OK [C arm64 .S & msvc/*_pq_arm64.asm]: Audited {total} functions. "
         f"100% stackless AAPCS64 ABI & epilogue clean (unzero_v=0, extra_v=0, unzero_g=0, extra_g=0)."
     )
     return total
@@ -336,7 +363,9 @@ def audit_objdump() -> None:
     if not sys.platform.startswith("linux") or not shutil.which("objdump") or not shutil.which("readelf"):
         print("SKIP [objdump -d]: Non-Linux host or missing ELF objdump/readelf.")
         return
-    x86_srcs = ["areion_pq_amd64.S"]
+    x86_srcs = ["areion_pq_amd64.S", "asura_pq_amd64.S"]
+    arm_srcs = ["areion_pq_arm64.S", "asura_pq_arm64.S"]
+    masm_srcs = ["areion_pq_amd64.asm", "asura_pq_amd64.asm"]
     x86_sysv_count = 0
     x86_win64_count = 0
     arm_fn_count = 0
@@ -399,44 +428,70 @@ def audit_objdump() -> None:
                     assert insns[-1].endswith("ret") or insns[-1].endswith("retq"), (
                         f"{src} (_WIN64):{fn} does not end with ret: {insns[-1]}"
                     )
+                    if src == "asura_pq_amd64.S":
+                        assert not re.search(r"\b(?:sub|add)\b[^\n]*%rsp", body), (
+                            f"{src} (_WIN64):{fn} adjusts %rsp (must be $0 frame)"
+                        )
+
+                if src == "asura_pq_amd64.S":
+                    for obj_chk in (obj_sysv, obj_win64):
+                        raw_dis = subprocess.check_output([x86_objdump, "-d", str(obj_chk)], text=True)
+                        for blk in re.split(r"(?=^[0-9a-f]+ <\w+>:\n)", raw_dis, flags=re.M):
+                            m_hdr = re.match(r"^[0-9a-f]+ <(\w+)>:\n(.*)", blk, flags=re.S)
+                            if not m_hdr:
+                                continue
+                            fn, body = m_hdr.group(1), m_hdr.group(2)
+                            for ln in body.splitlines():
+                                m_bytes = re.match(r"^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2}\s)+)", ln)
+                                if not m_bytes:
+                                    continue
+                                first_byte = m_bytes.group(1).strip().split()[0]
+                                assert first_byte != "62", f"{src}:{fn} contains EVEX (0x62) instruction: {ln}"
+                                if fn.endswith("_aesni"):
+                                    assert first_byte not in ("c4", "c5"), (
+                                        f"{src}:{fn} contains VEX (0xc4/0xc5) instruction in AES-NI kernel: {ln}"
+                                    )
 
         if llvm_ml:
-            msvc_obj = tmp / "areion_pq_amd64.obj"
-            subprocess.run(
-                [llvm_ml, "-m64", "/c", "/Fo", str(msvc_obj), str(C_DIR / "msvc" / "areion_pq_amd64.asm")],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            relocs = subprocess.check_output(["objdump", "-r", str(msvc_obj)], text=True)
-            assert "IMAGE_REL_AMD64_ADDR32" not in relocs, (
-                f"areion_pq_amd64.obj contains non-RIP-relative ADDR32 relocation:\n{relocs}"
-            )
-            msvc_coff_ok = msvc_obj.exists() and msvc_obj.stat().st_size > 0
+            msvc_coff_ok = True
+            for masm_name in masm_srcs:
+                msvc_obj = tmp / f"{masm_name}.obj"
+                subprocess.run(
+                    [llvm_ml, "-m64", "/c", "/Fo", str(msvc_obj), str(C_DIR / "msvc" / masm_name)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+                relocs = subprocess.check_output(["objdump", "-r", str(msvc_obj)], text=True)
+                assert "IMAGE_REL_AMD64_ADDR32" not in relocs, (
+                    f"{masm_name}.obj contains non-RIP-relative ADDR32 relocation:\n{relocs}"
+                )
+                msvc_coff_ok = msvc_coff_ok and msvc_obj.exists() and msvc_obj.stat().st_size > 0
 
         if arm_cc and arm_objdump:
-            obj_arm = tmp / "areion_pq_arm64.o"
-            subprocess.run(
-                [arm_cc, "-I", str(C_DIR), "-march=armv8-a+crypto", "-c", str(C_DIR / "areion_pq_arm64.S"), "-o", str(obj_arm)],
-                check=True,
-            )
-            notes_arm = subprocess.check_output(["readelf", "-n", str(obj_arm)], text=True)
-            assert "BTI" in notes_arm and "PAC" in notes_arm, f"areion_pq_arm64.o missing BTI/PAC note: {notes_arm}"
-            out_arm = subprocess.check_output([arm_objdump, "-d", "--no-show-raw-insn", str(obj_arm)], text=True)
-            for blk in re.split(r"(?=^[0-9a-f]+ <\w+>:\n)", out_arm, flags=re.M):
-                m_hdr = re.match(r"^[0-9a-f]+ <(\w+)>:\n(.*)", blk, flags=re.S)
-                if not m_hdr:
-                    continue
-                fn, body = m_hdr.group(1), m_hdr.group(2)
-                if fn in SKIP_FUNCS:
-                    continue
-                arm_fn_count += 1
-                sp_refs = [l.strip() for l in body.splitlines() if "sp" in l]
-                assert not sp_refs, f"areion_pq_arm64.o:{fn} unexpected sp instruction: {sp_refs}"
-                insns = [l.strip() for l in body.strip().splitlines() if l.strip() and not l.strip().endswith(":") and not re.search(r"\bnop\b", l)]
-                assert "bti\tc" in insns[0] or "hint\t#0x22" in insns[0], (
-                    f"areion_pq_arm64.o:{fn} does not start with bti c: {insns[0]}"
+            for arm_src in arm_srcs:
+                obj_arm = tmp / f"{arm_src}.o"
+                subprocess.run(
+                    [arm_cc, "-I", str(C_DIR), "-march=armv8-a+crypto", "-c", str(C_DIR / arm_src), "-o", str(obj_arm)],
+                    check=True,
                 )
-                assert insns[-1].endswith("ret"), f"areion_pq_arm64.o:{fn} does not end with ret: {insns[-1]}"
+                notes_arm = subprocess.check_output(["readelf", "-n", str(obj_arm)], text=True)
+                assert "BTI" in notes_arm and "PAC" in notes_arm, f"{arm_src}.o missing BTI/PAC note: {notes_arm}"
+                out_arm = subprocess.check_output([arm_objdump, "-d", "--no-show-raw-insn", str(obj_arm)], text=True)
+                for blk in re.split(r"(?=^[0-9a-f]+ <\w+>:\n)", out_arm, flags=re.M):
+                    m_hdr = re.match(r"^[0-9a-f]+ <(\w+)>:\n(.*)", blk, flags=re.S)
+                    if not m_hdr:
+                        continue
+                    fn, body = m_hdr.group(1), m_hdr.group(2)
+                    if fn in SKIP_FUNCS:
+                        continue
+                    arm_fn_count += 1
+                    sp_refs = [l.strip() for l in body.splitlines() if "sp" in l]
+                    assert not sp_refs, f"{arm_src}.o:{fn} unexpected sp instruction: {sp_refs}"
+                    insns = [l.strip() for l in body.strip().splitlines() if l.strip() and not l.strip().endswith(":") and not re.search(r"\bnop\b", l)]
+                    assert "bti\tc" in insns[0] or "hint\t#0x22" in insns[0], (
+                        f"{arm_src}.o:{fn} does not start with bti c: {insns[0]}"
+                    )
+                    assert insns[-1].endswith("ret"), f"{arm_src}.o:{fn} does not end with ret: {insns[-1]}"
 
     coff_msg = ", plus llvm-ml Win64 COFF assembly OK" if msvc_coff_ok else ""
     print(

@@ -98,7 +98,7 @@ int crypto_sign_open(
     }
     msg_len = smlen - (unsigned long long)CRYPTO_BYTES;
     if (areion_pq_slhdsa_verify256f(pk, sm + CRYPTO_BYTES, (size_t)msg_len, sm) != 1) {
-        memset(m, 0, (size_t)msg_len);
+        areion_pq_zeroize(m, (size_t)msg_len);
         *mlen = 0;
         return -1;
     }

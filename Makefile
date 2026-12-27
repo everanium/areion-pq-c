@@ -24,11 +24,17 @@ PQ_LIB_C_SRCS := \
 	areion_pq_purec.c \
 	areion_pq_amd64.c \
 	areion_pq_arm64.c \
-	areion_pq_other.c
+	areion_pq_other.c \
+	asura_pq_purec.c \
+	asura_pq_amd64.c \
+	asura_pq_arm64.c \
+	asura_pq_other.c
 
 PQ_LIB_ASM_SRCS := \
 	areion_pq_amd64.S \
-	areion_pq_arm64.S
+	areion_pq_arm64.S \
+	asura_pq_amd64.S \
+	asura_pq_arm64.S
 
 BASE_LIB_C_NAMES := \
 	constants.c \
@@ -80,23 +86,36 @@ SUPERCOP_SRCS := \
 	supercop/crypto_sign/faest_areion256f/ref/sign.c \
 	supercop/crypto_sign/faest_areion_em2_256s/ref/sign.c \
 	supercop/crypto_sign/faest_areion_em2_256f/ref/sign.c \
+	supercop/crypto_sign/faest_asura128s/ref/sign.c \
+	supercop/crypto_sign/faest_asura128f/ref/sign.c \
+	supercop/crypto_sign/faest_asura256s/ref/sign.c \
+	supercop/crypto_sign/faest_asura256f/ref/sign.c \
 	supercop/crypto_sign/slh_dsa_areion128f/ref/sign.c \
 	supercop/crypto_sign/slh_dsa_areion128s/ref/sign.c \
 	supercop/crypto_sign/slh_dsa_areion256f/ref/sign.c \
 	supercop/crypto_sign/slh_dsa_areion256s/ref/sign.c \
-	supercop/crypto_aead/areion_tem2_siv512/ref/encrypt.c
+	supercop/crypto_sign/slh_dsa_asura128f/ref/sign.c \
+	supercop/crypto_sign/slh_dsa_asura128s/ref/sign.c \
+	supercop/crypto_sign/slh_dsa_asura256f/ref/sign.c \
+	supercop/crypto_sign/slh_dsa_asura256s/ref/sign.c \
+	supercop/crypto_aead/areion_tem2_siv512/ref/encrypt.c \
+	supercop/crypto_aead/asura_siv256/ref/encrypt.c
 
 PQCLEAN_SRCS := \
 	pqclean/crypto_sign/faest-areion-128f/clean/sign.c \
 	pqclean/crypto_sign/faest-areion-256f/clean/sign.c \
+	pqclean/crypto_sign/faest-asura-128f/clean/sign.c \
+	pqclean/crypto_sign/faest-asura-256f/clean/sign.c \
 	pqclean/crypto_sign/slh-dsa-areion-128f/clean/sign.c \
-	pqclean/crypto_sign/slh-dsa-areion-256f/clean/sign.c
+	pqclean/crypto_sign/slh-dsa-areion-256f/clean/sign.c \
+	pqclean/crypto_sign/slh-dsa-asura-128f/clean/sign.c \
+	pqclean/crypto_sign/slh-dsa-asura-256f/clean/sign.c
 
 .PHONY: all test test-supercop test-pqclean bench cross-kat lint static-check test-sanitizers test-qemu test-mingw clean
 
 all: libareion_pq.a libareion_pq.so areion_pq_test areion_pq_zeroize_test
 
-cpu.o areion_pq_purec.o build/base/cpu.o build/base/areion_purec.o: CFLAGS += $(NO_SSP_FLAG)
+cpu.o areion_pq_purec.o asura_pq_purec.o build/base/cpu.o build/base/areion_purec.o: CFLAGS += $(NO_SSP_FLAG)
 
 %.o: %.c areion_pq.h areion_pq_internal.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -152,8 +171,10 @@ test: libareion_pq.so areion_pq_test areion_pq_zeroize_test test-supercop test-p
 		fi; \
 		if uname -m | grep -Eq '^(x86_64|amd64)$$'; then \
 			readelf -n areion_pq_amd64.S.o | grep -q "IBT" && readelf -n areion_pq_amd64.S.o | grep -q "SHSTK" || { echo "FAIL: missing CET IBT/SHSTK in areion_pq_amd64.S.o"; exit 1; }; \
+			readelf -n asura_pq_amd64.S.o | grep -q "IBT" && readelf -n asura_pq_amd64.S.o | grep -q "SHSTK" || { echo "FAIL: missing CET IBT/SHSTK in asura_pq_amd64.S.o"; exit 1; }; \
 		elif uname -m | grep -Eq '^(aarch64|arm64)$$'; then \
 			readelf -n areion_pq_arm64.S.o | grep -q "BTI" || { echo "FAIL: missing BTI in areion_pq_arm64.S.o"; exit 1; }; \
+			readelf -n asura_pq_arm64.S.o | grep -q "BTI" || { echo "FAIL: missing BTI in asura_pq_arm64.S.o"; exit 1; }; \
 		fi; \
 	fi
 	@if command -v nm >/dev/null 2>&1 && [ -f libareion_pq.so ]; then \
@@ -228,7 +249,7 @@ test-qemu:
 	zig cc -target loongarch64-linux-musl -std=c99 $(WARN_FLAGS) $(SAN_INC) -Wno-option-ignored -O2 -static $(ALL_C_SRCS) areion_pq_zeroize_test.c -o build/qemu/zero_loongarch64 && qemu-loongarch64-static ./build/qemu/zero_loongarch64
 	@rm -rf build/qemu
 
-ALL_AMD64_ASM_SRCS := areion_pq_amd64.S $(addprefix $(AREION_C_DIR)/,areion_amd64.S areion_soem256_amd64.S areion_soem512_amd64.S areion_soem_aesni_amd64.S rijndael_amd64.S vistrutah_amd64.S asura_amd64.S)
+ALL_AMD64_ASM_SRCS := areion_pq_amd64.S asura_pq_amd64.S $(addprefix $(AREION_C_DIR)/,areion_amd64.S areion_soem256_amd64.S areion_soem512_amd64.S areion_soem_aesni_amd64.S rijndael_amd64.S vistrutah_amd64.S asura_amd64.S)
 
 test-mingw:
 	@mkdir -p build/mingw

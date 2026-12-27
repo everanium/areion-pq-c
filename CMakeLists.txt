@@ -20,6 +20,10 @@ set(AREION_PQ_C_SRCS
     areion_pq_amd64.c
     areion_pq_arm64.c
     areion_pq_other.c
+    asura_pq_purec.c
+    asura_pq_amd64.c
+    asura_pq_arm64.c
+    asura_pq_other.c
     ${AREION_C_DIR}/constants.c
     ${AREION_C_DIR}/cpu.c
     ${AREION_C_DIR}/cpu_amd64.c
@@ -48,6 +52,7 @@ if(MSVC)
         enable_language(ASM_MASM)
         set(AREION_PQ_ASM_SRCS
             msvc/areion_pq_amd64.asm
+            msvc/asura_pq_amd64.asm
             ${AREION_C_DIR}/msvc/areion_amd64.asm
             ${AREION_C_DIR}/msvc/areion_soem256_amd64.asm
             ${AREION_C_DIR}/msvc/areion_soem512_amd64.asm
@@ -60,6 +65,7 @@ if(MSVC)
         enable_language(ASM_MARMASM)
         set(AREION_PQ_ASM_SRCS
             msvc/areion_pq_arm64.asm
+            msvc/asura_pq_arm64.asm
             ${AREION_C_DIR}/msvc/areion_arm64.asm
             ${AREION_C_DIR}/msvc/rijndael_arm64.asm
             ${AREION_C_DIR}/msvc/vistrutah_arm64.asm
@@ -72,6 +78,8 @@ else()
     set(AREION_PQ_ASM_SRCS
         areion_pq_amd64.S
         areion_pq_arm64.S
+        asura_pq_amd64.S
+        asura_pq_arm64.S
         ${AREION_C_DIR}/areion_amd64.S
         ${AREION_C_DIR}/areion_soem256_amd64.S
         ${AREION_C_DIR}/areion_soem512_amd64.S
@@ -141,6 +149,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         set_source_files_properties(
             cpu.c
             areion_pq_purec.c
+            asura_pq_purec.c
             ${AREION_C_DIR}/cpu.c
             ${AREION_C_DIR}/areion_purec.c
             PROPERTIES COMPILE_OPTIONS "-fno-stack-protector"

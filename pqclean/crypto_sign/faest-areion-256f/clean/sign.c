@@ -85,7 +85,7 @@ int PQCLEAN_FAESTAREION256F_CLEAN_crypto_sign_open(
     msg_len = smlen - (size_t)PQCLEAN_FAESTAREION256F_CLEAN_CRYPTO_BYTES;
     if (areion_pq_faest_verify256f(
             pk, sm + PQCLEAN_FAESTAREION256F_CLEAN_CRYPTO_BYTES, msg_len, sm) != 1) {
-        memset(m, 0, msg_len);
+        areion_pq_zeroize(m, (size_t)msg_len);
         *mlen = 0;
         return -1;
     }
