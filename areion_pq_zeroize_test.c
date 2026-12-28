@@ -74,7 +74,7 @@ static AREION_PQ_NOINLINE uintptr_t seed_or_read_stack_window(
             window[i] = AREION_PQ_RESIDUE_SENTINEL;
         }
     } else {
-#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
+#if !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
         {
             /* Tell Valgrind Memcheck that the stack window being inspected is defined. */
             volatile unsigned long vg_args[6];
@@ -1056,7 +1056,7 @@ static AREION_PQ_NOINLINE uintptr_t seed_or_read_deep_stack_window(
             window[i] = AREION_PQ_RESIDUE_SENTINEL;
         }
     } else {
-#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
+#if !defined(_WIN32) && (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__aarch64__))
         {
             volatile unsigned long vg_args[6];
             unsigned long vg_res = 0UL;
@@ -1191,6 +1191,7 @@ static void cb_neg_deep_qs_wire(const void *p) {
 #define ASURA_TEST_VOLE_TAG_MAX    64U
 
 typedef struct {
+    uint8_t salt[32];
     uint8_t val_pats[ASURA_TEST_STRIDED_PAT_MAX][16];
     size_t num_val_pats;
     uint8_t vole_tags[ASURA_TEST_VOLE_TAG_MAX][16];
@@ -1275,6 +1276,7 @@ static bool scan_for_unaligned_vole_tags(
 }
 
 static void derive_asura_qs_wire_targets(
+    const char *root_dom, size_t root_dom_len,
     uint32_t lambda, uint32_t k_bytes, uint32_t l_ext, uint32_t tau,
     const uint8_t *sk, const uint8_t *c_pub,
     const uint8_t *msg, size_t msg_len, const uint8_t *opt_rand,
@@ -1313,9 +1315,10 @@ static void derive_asura_qs_wire_targets(
     seed_iov[3].len = msg_len;
     areion_pq_kdf_expand_iov(
         seed_iov, 4U,
-        (const uint8_t *)"FAEST-ASURA-ROOT", 16U,
+        (const uint8_t *)root_dom, root_dom_len,
         ws->root_buf, 32U + (size_t)tau * (size_t)lambda);
     memcpy(ws->salt, ws->root_buf, 32U);
+    memcpy(qt->salt, ws->salt, 32U);
 
     for (t = 0U; t < tau && bit_off < 128U; t++) {
         const uint32_t dt = 8U;
@@ -1637,6 +1640,7 @@ static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS])
         targets_add_bytes(&t_faest_asura128, w_asura, sizeof(w_asura));
 #if !AREION_PQ_SANITIZER_NO_STACK_PROBE
         derive_asura_qs_wire_targets(
+            "FAEST-ASURA-128F-ROOT", 21U,
             16U, 16U, 384U, 16U,
             ctx->sk_asura128, c_dummy, ctx->msg, sizeof(ctx->msg), ctx->opt16,
             &t_faest_asura128, &qt_asura128);
@@ -1676,6 +1680,7 @@ static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS])
         targets_add_bytes(&t_faest_asura256, w_asura, sizeof(w_asura));
 #if !AREION_PQ_SANITIZER_NO_STACK_PROBE
         derive_asura_qs_wire_targets(
+            "FAEST-ASURA-256F-ROOT", 21U,
             32U, 32U, 416U, 32U,
             ctx->sk_asura256, c_dummy, ctx->msg, sizeof(ctx->msg), ctx->opt32,
             &t_faest_asura256, &qt_asura256);
@@ -1731,6 +1736,12 @@ static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS])
             }
             {
                 size_t idx_found = 0U, byte_off = 0U;
+                if (qt_asura128.num_vole_tags == 0U ||
+                    memcmp(ctx->out->sig_asura128, qt_asura128.salt, 32U) != 0) {
+                    (void)fprintf(stderr, "FAIL [%s] faest_asura_sign128f target VOLE salt/tag derivation mismatch\n",
+                                  tiers[t]);
+                    g_zeroize_failures++;
+                }
                 if (scan_for_strided_qs_vals(deep_res, &qt_asura128, &idx_found, &byte_off)) {
                     (void)fprintf(stderr, "FAIL [%s] faest_asura_sign128f leaked strided QuickSilver .val pattern #%zu at byte offset %zu\n",
                                   tiers[t], idx_found, byte_off);
@@ -1750,6 +1761,12 @@ static void test_deep_signature_zeroization(uint64_t res[AREION_PQ_TOTAL_WORDS])
             }
             {
                 size_t idx_found = 0U, byte_off = 0U;
+                if (qt_asura256.num_vole_tags == 0U ||
+                    memcmp(ctx->out->sig_asura256, qt_asura256.salt, 32U) != 0) {
+                    (void)fprintf(stderr, "FAIL [%s] faest_asura_sign256f target VOLE salt/tag derivation mismatch\n",
+                                  tiers[t]);
+                    g_zeroize_failures++;
+                }
                 if (scan_for_strided_qs_vals(deep_res, &qt_asura256, &idx_found, &byte_off)) {
                     (void)fprintf(stderr, "FAIL [%s] faest_asura_sign256f leaked strided QuickSilver .val pattern #%zu at byte offset %zu\n",
                                   tiers[t], idx_found, byte_off);

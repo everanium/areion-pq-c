@@ -381,6 +381,7 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     static const uint8_t pt_str[35] = "areion-pq-selftest-plaintext-block";
 
     uint8_t one128[16], a128[16], b128[16], ab128[16], ba128[16];
+    uint8_t one256[32], y256[32], alpha256[32], a256[32], b256[32], ab256[32], ba256[32];
     uint8_t m[32], k1[32], k2[32], c[32], c_em2[32], c_asura[32];
     uint8_t w256[288], w_em2[576], w_asura[352];
     uint8_t siv_key[128], siv_nonce[32], siv_tag[32];
@@ -413,6 +414,28 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     areion_pq_gf128_mul(ab128, a128, b128);
     areion_pq_gf128_mul(ba128, b128, a128);
     fail |= (uint32_t)(1 - areion_pq_ct_eq(ab128, ba128, 16U));
+
+    /* 2b. GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127) identity, commutativity & Y^2 ^ Y == x^127 check */
+    memset(one256, 0, sizeof(one256));
+    one256[0] = 1U;
+    memset(y256, 0, sizeof(y256));
+    y256[16] = 1U;
+    memset(alpha256, 0, sizeof(alpha256));
+    alpha256[15] = 0x80U;
+    for (i = 0U; i < 32U; i++) {
+        a256[i] = (uint8_t)(0x30U + i);
+        b256[i] = (uint8_t)(0x50U + i);
+    }
+    areion_pq_gf256_field_mul(ab256, a256, one256);
+    fail |= (uint32_t)(1 - areion_pq_ct_eq(ab256, a256, 32U));
+    areion_pq_gf256_field_mul(ab256, a256, b256);
+    areion_pq_gf256_field_mul(ba256, b256, a256);
+    fail |= (uint32_t)(1 - areion_pq_ct_eq(ab256, ba256, 32U));
+    areion_pq_gf256_field_mul(ab256, y256, y256);
+    for (i = 0U; i < 32U; i++) {
+        ab256[i] ^= y256[i];
+    }
+    fail |= (uint32_t)(1 - areion_pq_ct_eq(ab256, alpha256, 32U));
 
     /* 3. 288-S-box, 576-S-box, and 384-S-box ASURA witness extraction & verification check */
     for (i = 0U; i < 32U; i++) {
@@ -447,6 +470,13 @@ static AREION_PQ_NOINLINE uint32_t selftest_pq_primitives(void) {
     areion_pq_secure_wipe(b128, sizeof(b128));
     areion_pq_secure_wipe(ab128, sizeof(ab128));
     areion_pq_secure_wipe(ba128, sizeof(ba128));
+    areion_pq_secure_wipe(one256, sizeof(one256));
+    areion_pq_secure_wipe(y256, sizeof(y256));
+    areion_pq_secure_wipe(alpha256, sizeof(alpha256));
+    areion_pq_secure_wipe(a256, sizeof(a256));
+    areion_pq_secure_wipe(b256, sizeof(b256));
+    areion_pq_secure_wipe(ab256, sizeof(ab256));
+    areion_pq_secure_wipe(ba256, sizeof(ba256));
     areion_pq_secure_wipe(m, sizeof(m));
     areion_pq_secure_wipe(k1, sizeof(k1));
     areion_pq_secure_wipe(k2, sizeof(k2));

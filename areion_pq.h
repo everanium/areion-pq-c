@@ -59,10 +59,10 @@ extern "C" {
  * 1. Version & Size Constants
  * ========================================================================= */
 
-#define AREION_PQ_VERSION                       "0.3.0"
-#define AREION_PQ_VERSION_STRING                "0.3.0"
+#define AREION_PQ_VERSION                       "0.4.0"
+#define AREION_PQ_VERSION_STRING                "0.4.0"
 #define AREION_PQ_VERSION_MAJOR                 0
-#define AREION_PQ_VERSION_MINOR                 3
+#define AREION_PQ_VERSION_MINOR                 4
 #define AREION_PQ_VERSION_PATCH                 0
 
 /* Finite-field & witness sizes */

@@ -696,6 +696,190 @@ static void test_finite_fields_and_witnesses(void) {
     }
 }
 
+static void gf128_inv_via_fermat(uint8_t out[16], const uint8_t a[16]) {
+    uint8_t sq[16], acc[16];
+    size_t k;
+    memcpy(sq, a, 16U);
+    memset(acc, 0, 16U);
+    acc[0] = 1U;
+    for (k = 1U; k < 128U; k++) {
+        areion_pq_gf128_mul(sq, sq, sq);
+        areion_pq_gf128_mul(acc, acc, sq);
+    }
+    memcpy(out, acc, 16U);
+}
+
+static void gf256_inv_via_fermat(uint8_t out[32], const uint8_t a[32]) {
+    uint8_t sq[32], acc[32];
+    size_t k;
+    memcpy(sq, a, 32U);
+    memset(acc, 0, 32U);
+    acc[0] = 1U;
+    for (k = 1U; k < 256U; k++) {
+        areion_pq_gf256_field_mul(sq, sq, sq);
+        areion_pq_gf256_field_mul(acc, acc, sq);
+    }
+    memcpy(out, acc, 32U);
+}
+
+static void test_gf256_field_irreducibility(void) {
+    /*
+     * Algebraic irreducibility and full invertibility of
+     * GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127) across every dispatch tier.
+     * Includes z = (a0, 1) with a0 = 0xe5da5595ee970b88929959ae766bf512
+     * (little-endian polynomial encoding, satisfying Tr(a0^2 ^ a0) = 0 in GF(2^128)).
+     */
+    static const uint8_t alpha128[16] = {
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U
+    };
+    static const uint8_t special_a0_le[16] = {
+        0x12U, 0xF5U, 0x6BU, 0x76U, 0xAEU, 0x59U, 0x99U, 0x92U,
+        0x88U, 0x0BU, 0x97U, 0xEEU, 0x95U, 0x55U, 0xDAU, 0xE5U
+    };
+    static const uint8_t special_a0_be[16] = {
+        0xE5U, 0xDAU, 0x55U, 0x95U, 0xEEU, 0x97U, 0x0BU, 0x88U,
+        0x92U, 0x99U, 0x59U, 0xAEU, 0x76U, 0x6BU, 0xF5U, 0x12U
+    };
+    uint8_t zero16[16], one16[16], cur16[16], tr16[16];
+    uint8_t zero32[32], one32[32], y32[32], y_xor_one[32], alpha32[32];
+    uint8_t y_sq[32], lhs32[32], cur32[32];
+    uint8_t elems[8][32];
+    size_t i, k;
+
+    memset(zero16, 0, sizeof(zero16));
+    memset(one16, 0, sizeof(one16));
+    one16[0] = 1U;
+    memset(zero32, 0, sizeof(zero32));
+    memset(one32, 0, sizeof(one32));
+    one32[0] = 1U;
+    memset(y32, 0, sizeof(y32));
+    y32[16] = 1U;
+    memset(y_xor_one, 0, sizeof(y_xor_one));
+    y_xor_one[0] = 1U;
+    y_xor_one[16] = 1U;
+    memset(alpha32, 0, sizeof(alpha32));
+    memcpy(&alpha32[0], alpha128, 16U);
+
+    /* 1. Verify Tr_(GF(2^128)/GF(2))(x^127) == 1 */
+    memset(tr16, 0, sizeof(tr16));
+    memcpy(cur16, alpha128, 16U);
+    for (k = 0U; k < 128U; k++) {
+        for (i = 0U; i < 16U; i++) {
+            tr16[i] ^= cur16[i];
+        }
+        areion_pq_gf128_mul(cur16, cur16, cur16);
+    }
+    check_bytes_eq("Tr_(GF(2^128)/GF(2))(x^127) == 1", tr16, one16, 16U);
+    check_bytes_eq("(x^127)^(2^128) == x^127 in GF(2^128)", cur16, alpha128, 16U);
+
+    /* 2. Verify Y^2 ^ Y == x^127 for Y = (0, 1) */
+    areion_pq_gf256_field_mul(y_sq, y32, y32);
+    for (i = 0U; i < 32U; i++) {
+        lhs32[i] = (uint8_t)(y_sq[i] ^ y32[i]);
+    }
+    check_bytes_eq("GF(2^256) Y^2 ^ Y == x^127", lhs32, alpha32, 32U);
+
+    /* 3. Verify Frobenius Y^(2^128) == Y ^ 1 and Y^(2^256) == Y */
+    memcpy(cur32, y32, 32U);
+    for (k = 0U; k < 128U; k++) {
+        areion_pq_gf256_field_mul(cur32, cur32, cur32);
+    }
+    check_bytes_eq("GF(2^256) Frobenius Y^(2^128) == Y ^ 1", cur32, y_xor_one, 32U);
+    for (k = 0U; k < 128U; k++) {
+        areion_pq_gf256_field_mul(cur32, cur32, cur32);
+    }
+    check_bytes_eq("GF(2^256) Y^(2^256) == Y", cur32, y32, 32U);
+
+    /* 4. Non-zero norm, non-vanishing z * (z ^ 1), and multiplicative inverse z * z_inv == 1 */
+    memset(elems, 0, sizeof(elems));
+    /* elems[0]: z = (0xe5da5595ee970b88929959ae766bf512 [LE], 1) */
+    memcpy(&elems[0][0], special_a0_le, 16U);
+    elems[0][16] = 1U;
+    /* elems[1]: z = (0xe5da5595ee970b88929959ae766bf512 [BE bytes], 1) */
+    memcpy(&elems[1][0], special_a0_be, 16U);
+    elems[1][16] = 1U;
+    /* elems[2]: z = (0, 1) = Y */
+    memcpy(elems[2], y32, 32U);
+    /* elems[3]: z = (1, 0) = 1 */
+    memcpy(elems[3], one32, 32U);
+    /* elems[4]: z = (x^127, 1) */
+    memcpy(&elems[4][0], alpha128, 16U);
+    elems[4][16] = 1U;
+    /* elems[5]: z = (1, x^127) */
+    elems[5][0] = 1U;
+    memcpy(&elems[5][16], alpha128, 16U);
+    /* elems[6], elems[7]: full 256-bit patterned elements */
+    fill_pattern(elems[6], 32U, 0x3CU);
+    fill_pattern(elems[7], 32U, 0xA9U);
+
+    for (k = 0U; k < 8U; k++) {
+        const uint8_t *z = elems[k];
+        const uint8_t *a0 = &z[0];
+        const uint8_t *a1 = &z[16];
+        uint8_t a0_sq[16], a1_sq[16], a0_a1[16], alpha_a1_sq[16];
+        uint8_t norm[16], norm_inv[16], a0_xor_a1[16];
+        uint8_t z_inv_norm[32], z_inv_fermat[32], prod[32];
+
+        /* Norm N(a0 + a1*Y) = a0^2 ^ (a0 * a1) ^ (x^127 * a1^2) in GF(2^128) */
+        areion_pq_gf128_mul(a0_sq, a0, a0);
+        areion_pq_gf128_mul(a1_sq, a1, a1);
+        areion_pq_gf128_mul(a0_a1, a0, a1);
+        areion_pq_gf128_mul(alpha_a1_sq, alpha128, a1_sq);
+        for (i = 0U; i < 16U; i++) {
+            norm[i] = (uint8_t)((uint32_t)a0_sq[i] ^ (uint32_t)a0_a1[i] ^ (uint32_t)alpha_a1_sq[i]);
+            a0_xor_a1[i] = (uint8_t)(a0[i] ^ a1[i]);
+        }
+        check_true("GF(2^256) non-zero element has non-zero GF(2^128) norm",
+                   memcmp(norm, zero16, 16U) != 0);
+
+        gf128_inv_via_fermat(norm_inv, norm);
+        areion_pq_gf128_mul(&z_inv_norm[0], a0_xor_a1, norm_inv);
+        areion_pq_gf128_mul(&z_inv_norm[16], a1, norm_inv);
+
+        gf256_inv_via_fermat(z_inv_fermat, z);
+        check_bytes_eq("GF(2^256) Fermat inverse == norm-conjugate inverse",
+                       z_inv_fermat, z_inv_norm, 32U);
+
+        areion_pq_gf256_field_mul(prod, z, z_inv_norm);
+        check_bytes_eq("GF256FieldMul(z, z_inv) == 1", prod, one32, 32U);
+        areion_pq_gf256_field_mul(prod, z_inv_norm, z);
+        check_bytes_eq("GF256FieldMul(z_inv, z) == 1", prod, one32, 32U);
+
+        if (memcmp(z, one32, 32U) != 0) {
+            uint8_t z_xor_one[32], idemp_prod[32];
+            memcpy(z_xor_one, z, 32U);
+            z_xor_one[0] ^= 1U;
+            areion_pq_gf256_field_mul(idemp_prod, z, z_xor_one);
+            check_true("GF(2^256) z * (z ^ 1) != 0 for z not in {0, 1}",
+                       memcmp(idemp_prod, zero32, 32U) != 0);
+        }
+
+        /* In-place aliasing consistency */
+        memcpy(prod, z, 32U);
+        areion_pq_gf256_field_mul(prod, prod, z_inv_norm);
+        check_bytes_eq("GF256FieldMul in-place out == a", prod, one32, 32U);
+        memcpy(prod, z_inv_norm, 32U);
+        areion_pq_gf256_field_mul(prod, z, prod);
+        check_bytes_eq("GF256FieldMul in-place out == b", prod, one32, 32U);
+    }
+
+    /* 5. Deterministic GF256FieldMul KAT regression anchor (Y^2 + Y + x^127) */
+    {
+        static const uint8_t gf256_kat_want[32] = {
+            0x59U, 0x5EU, 0xE5U, 0x69U, 0x05U, 0x1EU, 0xDCU, 0x61U,
+            0x5CU, 0xD9U, 0x7BU, 0x6FU, 0x0CU, 0x97U, 0x89U, 0x6CU,
+            0xCEU, 0x61U, 0x0BU, 0x7EU, 0xC5U, 0x5DU, 0x73U, 0x68U,
+            0x0BU, 0xA3U, 0x16U, 0x5DU, 0x48U, 0x5FU, 0x95U, 0xCFU
+        };
+        uint8_t kat_a[32], kat_b[32], kat_out[32];
+        fill_pattern(kat_a, 32U, 0x0CU);
+        fill_pattern(kat_b, 32U, 0x0DU);
+        areion_pq_gf256_field_mul(kat_out, kat_a, kat_b);
+        check_bytes_eq("GF256FieldMul deterministic KAT", kat_out, gf256_kat_want, 32U);
+    }
+}
+
 /* =========================================================================
  * 2. Track 2: SLH-DSA Tweakable Hash & Domain Separation Tests
  * ========================================================================= */
@@ -2550,8 +2734,9 @@ static void *pq_mt_worker_fn(void *arg) {
     return NULL;
 }
 
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || \
-    __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__SANITIZE_UNDEFINED__) || \
+    __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || \
+    __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
 #define AREION_PQ_HAS_STACK128K_TEST 0
 #else
 #define AREION_PQ_HAS_STACK128K_TEST 1
@@ -2857,7 +3042,7 @@ static void test_unaligned_and_overlap(void) {
 }
 
 static void vg_make_mem_undefined(const void *p, size_t n) {
-#if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !__has_feature(memory_sanitizer) && !__has_feature(address_sanitizer) && \
     !__has_feature(thread_sanitizer) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     volatile unsigned long args[6];
@@ -2898,7 +3083,7 @@ static void vg_make_mem_undefined(const void *p, size_t n) {
 }
 
 static void vg_make_mem_defined(const void *p, size_t n) {
-#if (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !__has_feature(memory_sanitizer) && !__has_feature(address_sanitizer) && \
     !__has_feature(thread_sanitizer) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
     volatile unsigned long args[6];
@@ -3269,6 +3454,157 @@ static void test_faest_corrupted_sk_cpub_immunity(int run_slow_s_variants) {
     areion_pq_zeroize(bad_sk64, sizeof(bad_sk64));
     areion_pq_zeroize(sk96, sizeof(sk96));
     areion_pq_zeroize(bad_sk96, sizeof(bad_sk96));
+}
+
+static void test_faest_cross_profile_domain_separation(void) {
+    uint8_t raw_seed64[64], msg[37], zero_opt16[16], zero_opt32[32];
+    uint8_t raw_sk64[64], raw_sk96[96];
+    uint8_t pk_areion48[48], tmp_pk48[48], tmp_sk64[64], pk_asura48[48];
+    uint8_t pk_areion64[64], tmp_pk64[64], tmp_sk96[96], pk_em2_64[64], pk_asura64[64];
+    uint8_t salts128[4][32], salts256[6][32], all_salts[10][32];
+    static uint8_t sig_null[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    static uint8_t sig_zero[AREION_PQ_FAEST_EM2_256F_SIG_SIZE];
+    size_t i, j;
+
+    fill_pattern(raw_seed64, sizeof(raw_seed64), 0x5CU);
+    fill_pattern(msg, sizeof(msg), 0x7EU);
+    memset(zero_opt16, 0, sizeof(zero_opt16));
+    memset(zero_opt32, 0, sizeof(zero_opt32));
+
+    /* Derive canonical public keys for each OWF family from identical seed material. */
+    areion_pq_faest_keygen128f(pk_areion48, raw_sk64, raw_seed64);
+    areion_pq_faest_keygen128s(tmp_pk48, tmp_sk64, raw_seed64);
+    check_bytes_eq("FAEST-Areion-128s/f shared OWF pk", tmp_pk48, pk_areion48, 48U);
+    areion_pq_faest_asura_keygen128f(pk_asura48, tmp_sk64, raw_seed64);
+    areion_pq_faest_asura_keygen128s(tmp_pk48, tmp_sk64, raw_seed64);
+    check_bytes_eq("FAEST-ASURA-128s/f shared OWF pk", tmp_pk48, pk_asura48, 48U);
+
+    areion_pq_faest_keygen256f(pk_areion64, raw_sk96, raw_seed64);
+    areion_pq_faest_keygen256s(tmp_pk64, tmp_sk96, raw_seed64);
+    check_bytes_eq("FAEST-Areion-256s/f shared OWF pk", tmp_pk64, pk_areion64, 64U);
+    areion_pq_faest_em2_keygen256f(pk_em2_64, tmp_sk96, raw_seed64);
+    areion_pq_faest_em2_keygen256s(tmp_pk64, tmp_sk96, raw_seed64);
+    check_bytes_eq("FAEST-Areion-EM2-256s/f shared OWF pk", tmp_pk64, pk_em2_64, 64U);
+    areion_pq_faest_asura_keygen256f(pk_asura64, tmp_sk96, raw_seed64);
+    areion_pq_faest_asura_keygen256s(tmp_pk64, tmp_sk96, raw_seed64);
+    check_bytes_eq("FAEST-ASURA-256s/f shared OWF pk", tmp_pk64, pk_asura64, 64U);
+
+    /*
+     * 1. Category-1 profiles (128s, 128f, ASURA-128s, ASURA-128f) under identical raw_sk64,
+     *    identical msg, and both opt_rand = NULL and explicit all-zero opt_rand.
+     */
+    areion_pq_faest_sign128s(sig_null, raw_sk64, msg, sizeof(msg), NULL);
+    areion_pq_faest_sign128s(sig_zero, raw_sk64, msg, sizeof(msg), zero_opt16);
+    check_bytes_eq("FAEST-Areion-128s opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST128S_SIG_SIZE);
+    check_true("FAEST-Areion-128s domain-sep verify",
+               areion_pq_faest_verify128s(pk_areion48, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts128[0], sig_null, 32U);
+
+    areion_pq_faest_sign128f(sig_null, raw_sk64, msg, sizeof(msg), NULL);
+    areion_pq_faest_sign128f(sig_zero, raw_sk64, msg, sizeof(msg), zero_opt16);
+    check_bytes_eq("FAEST-Areion-128f opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST128F_SIG_SIZE);
+    check_true("FAEST-Areion-128f domain-sep verify",
+               areion_pq_faest_verify128f(pk_areion48, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts128[1], sig_null, 32U);
+
+    areion_pq_faest_asura_sign128s(sig_null, raw_sk64, msg, sizeof(msg), NULL);
+    areion_pq_faest_asura_sign128s(sig_zero, raw_sk64, msg, sizeof(msg), zero_opt16);
+    check_bytes_eq("FAEST-ASURA-128s opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_ASURA128S_SIG_SIZE);
+    check_true("FAEST-ASURA-128s domain-sep verify",
+               areion_pq_faest_asura_verify128s(pk_asura48, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts128[2], sig_null, 32U);
+
+    areion_pq_faest_asura_sign128f(sig_null, raw_sk64, msg, sizeof(msg), NULL);
+    areion_pq_faest_asura_sign128f(sig_zero, raw_sk64, msg, sizeof(msg), zero_opt16);
+    check_bytes_eq("FAEST-ASURA-128f opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_ASURA128F_SIG_SIZE);
+    check_true("FAEST-ASURA-128f domain-sep verify",
+               areion_pq_faest_asura_verify128f(pk_asura48, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts128[3], sig_null, 32U);
+
+    for (i = 0U; i < 4U; i++) {
+        for (j = i + 1U; j < 4U; j++) {
+            check_true("Category-1 FAEST cross-profile 32B salts pairwise distinct",
+                       memcmp(salts128[i], salts128[j], 32U) != 0);
+        }
+        memcpy(all_salts[i], salts128[i], 32U);
+    }
+
+    /*
+     * 2. Category-5 profiles (256s, 256f, EM2-256s, EM2-256f, ASURA-256s, ASURA-256f)
+     *    under identical raw_sk96, identical msg, and both opt_rand = NULL and zero_opt32.
+     */
+    areion_pq_faest_sign256s(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_sign256s(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-Areion-256s opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST256S_SIG_SIZE);
+    check_true("FAEST-Areion-256s domain-sep verify",
+               areion_pq_faest_verify256s(pk_areion64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[0], sig_null, 32U);
+
+    areion_pq_faest_sign256f(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_sign256f(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-Areion-256f opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST256F_SIG_SIZE);
+    check_true("FAEST-Areion-256f domain-sep verify",
+               areion_pq_faest_verify256f(pk_areion64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[1], sig_null, 32U);
+
+    areion_pq_faest_em2_sign256s(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_em2_sign256s(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-Areion-EM2-256s opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_EM2_256S_SIG_SIZE);
+    check_true("FAEST-Areion-EM2-256s domain-sep verify",
+               areion_pq_faest_em2_verify256s(pk_em2_64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[2], sig_null, 32U);
+
+    areion_pq_faest_em2_sign256f(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_em2_sign256f(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-Areion-EM2-256f opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_EM2_256F_SIG_SIZE);
+    check_true("FAEST-Areion-EM2-256f domain-sep verify",
+               areion_pq_faest_em2_verify256f(pk_em2_64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[3], sig_null, 32U);
+
+    areion_pq_faest_asura_sign256s(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_asura_sign256s(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-ASURA-256s opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_ASURA256S_SIG_SIZE);
+    check_true("FAEST-ASURA-256s domain-sep verify",
+               areion_pq_faest_asura_verify256s(pk_asura64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[4], sig_null, 32U);
+
+    areion_pq_faest_asura_sign256f(sig_null, raw_sk96, msg, sizeof(msg), NULL);
+    areion_pq_faest_asura_sign256f(sig_zero, raw_sk96, msg, sizeof(msg), zero_opt32);
+    check_bytes_eq("FAEST-ASURA-256f opt_rand=NULL == zero_opt",
+                   sig_null, sig_zero, AREION_PQ_FAEST_ASURA256F_SIG_SIZE);
+    check_true("FAEST-ASURA-256f domain-sep verify",
+               areion_pq_faest_asura_verify256f(pk_asura64, msg, sizeof(msg), sig_null) == 1);
+    memcpy(salts256[5], sig_null, 32U);
+
+    for (i = 0U; i < 6U; i++) {
+        for (j = i + 1U; j < 6U; j++) {
+            check_true("Category-5 FAEST cross-profile 32B salts pairwise distinct",
+                       memcmp(salts256[i], salts256[j], 32U) != 0);
+        }
+        memcpy(all_salts[4U + i], salts256[i], 32U);
+    }
+
+    for (i = 0U; i < 10U; i++) {
+        for (j = i + 1U; j < 10U; j++) {
+            check_true("All 10 FAEST profiles 32B salts pairwise distinct",
+                       memcmp(all_salts[i], all_salts[j], 32U) != 0);
+        }
+    }
+
+    areion_pq_zeroize(raw_seed64, sizeof(raw_seed64));
+    areion_pq_zeroize(raw_sk64, sizeof(raw_sk64));
+    areion_pq_zeroize(tmp_sk64, sizeof(tmp_sk64));
+    areion_pq_zeroize(raw_sk96, sizeof(raw_sk96));
+    areion_pq_zeroize(tmp_sk96, sizeof(tmp_sk96));
 }
 
 static uint64_t dudect_ticks(void) {
@@ -3745,11 +4081,15 @@ int main(int argc, char **argv) {
             (void)fflush(stdout);
             check_true("areion_pq_selftest", areion_pq_selftest() == 0);
             test_finite_fields_and_witnesses();
+            test_gf256_field_irreducibility();
             test_slh_tweakable_hashes();
             test_kdf_siv_and_hpke();
             test_cryptographic_invariants();
             test_signatures_and_wrappers(run_slow);
             test_faest_corrupted_sk_cpub_immunity(run_slow);
+            if (run_slow) {
+                test_faest_cross_profile_domain_separation();
+            }
             test_win64_callee_saved_abi();
             test_unaligned_and_overlap();
             test_timecop_constant_time();

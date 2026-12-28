@@ -29,10 +29,10 @@ Version macros, block/state/witness/key/signature size constants (in bytes), and
 
 | Macro | Value | Description |
 | :--- | :---: | :--- |
-| `AREION_PQ_VERSION` | `"0.3.0"` | Null-terminated semantic version string |
-| `AREION_PQ_VERSION_STRING` | `"0.3.0"` | Alias for `AREION_PQ_VERSION` |
+| `AREION_PQ_VERSION` | `"0.4.0"` | Null-terminated semantic version string |
+| `AREION_PQ_VERSION_STRING` | `"0.4.0"` | Alias for `AREION_PQ_VERSION` |
 | `AREION_PQ_VERSION_MAJOR` | `0` | Major version number |
-| `AREION_PQ_VERSION_MINOR` | `3` | Minor version number |
+| `AREION_PQ_VERSION_MINOR` | `4` | Minor version number |
 | `AREION_PQ_VERSION_PATCH` | `0` | Patch version number |
 | `AREION_PQ_API` | platform-specific | Shared-library symbol export attribute (`__attribute__((visibility("default")))` or `__declspec(dllexport)`) |
 | `AREION_API` | platform-specific | Defaults to `__attribute__((visibility("hidden")))` when `areion.h` is included through `areion_pq.h` so `libareion_pq.so` exports only `areion_pq_*` symbols |
@@ -144,7 +144,7 @@ Runtime CPU feature detection and tier override (automatically synchronized with
 | `areion_pq_set_tier_code` | `int areion_pq_set_tier_code(areion_pq_tier_t id)` | Overrides the active tier by `areion_pq_tier_t` (`AREION_PQ_TIER_AUTO` restores auto-detection) and synchronizes `areion-c`; returns 0 on success, -1 if unsupported |
 | `areion_pq_tier_supported` | `bool areion_pq_tier_supported(areion_pq_tier_t tier)` | Returns `true` if `tier` is supported by the current CPU, OS SIMD state, and build |
 | `areion_pq_use_hardware_acceleration` | `void areion_pq_use_hardware_acceleration(bool enable)` | Enables (`true`, restoring `AREION_PQ_TIER_AUTO`) or disables (`false`, forcing `"purec"`) hardware acceleration |
-| `areion_pq_selftest` | `int areion_pq_selftest(void)` | FIPS 140-3 Known-Answer Self-Test (CAST) across `areion_selftest()`, GF(2^8) degree-2 S-box equations, GF(2^128) multiplication, 288/576/352-byte witness extraction and verification (`areion_pq_extract_witness256`, `areion_pq_extract_witness_em2_256`, `areion_pq_extract_witness_asura256`), and TEM2-SIV / ASURA-SIV roundtrips (returns 0 on pass, -1 on failure) |
+| `areion_pq_selftest` | `int areion_pq_selftest(void)` | FIPS 140-3 Known-Answer Self-Test (CAST) across `areion_selftest()`, GF(2^8) degree-2 S-box equations, GF(2^128) and GF(2^256) multiplication, 288/576/352-byte witness extraction and verification (`areion_pq_extract_witness256`, `areion_pq_extract_witness_em2_256`, `areion_pq_extract_witness_asura256`), and TEM2-SIV / ASURA-SIV roundtrips (returns 0 on pass, -1 on failure) |
 | `areion_pq_zeroize` | `void areion_pq_zeroize(void *ptr, size_t len)` | DSE-resistant zeroization of `len` bytes at `ptr` (safe when `ptr == NULL` or `len == 0`) |
 
 ---
@@ -164,7 +164,7 @@ Constant-time arithmetic in GF(2^8), GF(2^128), and GF(2^256), GF(2)-linear key 
 | `areion_pq_gf256_affine_inv` | `uint8_t areion_pq_gf256_affine_inv(uint8_t s)` | GF(2)^8 (1 B) | Inverse AES affine map (`u = s ⊕ 0x63`, then inverse GF(2) matrix); maps `s = S(x)` to `y = areion_pq_gf256_inv(x)` |
 | `areion_pq_gf128_mul` | `void areion_pq_gf128_mul(uint8_t out[16], const uint8_t a[16], const uint8_t b[16])` | GF(2^128) (16 B) | Hardware-dispatched (`VPCLMULQDQ` / `PCLMULQDQ` / `PMULL`) product in GF(2)[x] / (x^128 + x^7 + x^2 + x + 1) (`0x87`); safe for in-place aliasing |
 | `areion_pq_gf128_polymac` | `void areion_pq_gf128_polymac(uint8_t out[16], const uint8_t *a, const uint8_t *b, size_t count, const uint8_t chi[16])` | GF(2^128) (16 B) | Hardware-dispatched Horner polynomial accumulation `acc = GF128Mul(acc, chi) ⊕ GF128Mul(a[i], b[i])` over `i = 0..count-1` (`16 * count` bytes from `a` and `b`) |
-| `areion_pq_gf256_field_mul` | `void areion_pq_gf256_field_mul(uint8_t out[32], const uint8_t a[32], const uint8_t b[32])` | GF(2^256) (32 B) | Karatsuba multiplication in the quadratic extension GF(2^128)[Y] / (Y^2 + Y + alpha) where alpha = `0x87`; safe for in-place aliasing |
+| `areion_pq_gf256_field_mul` | `void areion_pq_gf256_field_mul(uint8_t out[32], const uint8_t a[32], const uint8_t b[32])` | GF(2^256) (32 B) | Karatsuba multiplication in the irreducible quadratic extension GF(2^128)[Y] / (Y^2 + Y + x^127) where alpha = x^127 (0x80 at byte 15, Tr(x^127) = 1); safe for in-place aliasing |
 | `areion_pq_mul_ortho256` | `void areion_pq_mul_ortho256(uint8_t out[32], const uint8_t t[32], const uint8_t k[32])` | 32 B → 32 B | 2-lane GF(2^128) public-tweak orthomorphism `(GF128Mul(T[0:16], K[0:16]), GF128Mul(T[16:32], K[16:32]))` |
 | `areion_pq_ortho_sigma256` | `void areion_pq_ortho_sigma256(uint8_t out[32], const uint8_t k[32])` | 32 B → 32 B | Fixed-key Feistel orthomorphism `sigma(K_L \|\| K_R) = K_R \|\| (K_L ⊕ K_R)` (`sigma^2 ⊕ sigma ⊕ id = 0`) |
 
@@ -196,7 +196,7 @@ By the Free-Round Witness Theorem, recording the 288 state bytes of rounds 0..8 
 
 #### 4.1 FAEST-Areion and FAEST-Areion-EM2 Entry Points
 
-Post-quantum zero-knowledge signature schemes built on the Areion-256 one-way function `C = P1_256(M ⊕ K1) ⊕ MulOrtho256(T, K1)` (FAEST-Areion-128s/f and FAEST-Areion-256s/f) and the 20-round 2-round Even-Mansour one-way function `C = P2_256(P1_256(M ⊕ K1) ⊕ sigma(K1)) ⊕ K1 ⊕ sigma(K1)` (FAEST-Areion-EM2-256s/f). QuickSilver polynomial authentication evaluates over GF(2^128) for FAEST-Areion-128s/f (128-bit soundness) and over the quadratic extension field GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + alpha) (alpha = `0x87`, via Karatsuba over `areion_pq_gf128_mul`) for FAEST-Areion-256s/f and FAEST-Areion-EM2-256s/f (256-bit soundness). During signing, the public OWF image `C` is recomputed directly from `(K, PK.seed)` alongside witness extraction rather than read from the trailing 32 bytes of `sk`. Pass `opt_rand = NULL` for deterministic signing or a random 16/32-byte buffer to hedge against fault/side-channel attacks. Verification functions return 1 if valid and 0 if invalid.
+Post-quantum zero-knowledge signature schemes built on the Areion-256 one-way function `C = P1_256(M ⊕ K1) ⊕ MulOrtho256(T, K1)` (FAEST-Areion-128s/f and FAEST-Areion-256s/f) and the 20-round 2-round Even-Mansour one-way function `C = P2_256(P1_256(M ⊕ K1) ⊕ sigma(K1)) ⊕ K1 ⊕ sigma(K1)` (FAEST-Areion-EM2-256s/f). QuickSilver polynomial authentication evaluates over GF(2^128) for FAEST-Areion-128s/f (128-bit soundness) and over the irreducible quadratic extension field GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127) (alpha = x^127, Tr(x^127) = 1, via Karatsuba over `areion_pq_gf128_mul`) for FAEST-Areion-256s/f and FAEST-Areion-EM2-256s/f (256-bit soundness). During signing, the public OWF image `C` is recomputed directly from `(K, PK.seed)` alongside witness extraction rather than read from the trailing 32 bytes of `sk`, and the signature salt and GGM tree root seeds are derived under per-profile KDF domain labels (`"FAEST-AREION-128S-ROOT"`, `"FAEST-AREION-128F-ROOT"`, `"FAEST-AREION-256S-ROOT"`, `"FAEST-AREION-256F-ROOT"`, `"FAEST-AREION-EM2-256S-ROOT"`, `"FAEST-AREION-EM2-256F-ROOT"`). Pass `opt_rand = NULL` for deterministic signing or a random 16/32-byte buffer to hedge against fault/side-channel attacks. Verification functions return 1 if valid and 0 if invalid.
 
 | Function | C Prototype (`areion_pq.h`) | Seed / PK / SK | Signature | Security Category |
 | :--- | :--- | :---: | :---: | :--- |
@@ -221,7 +221,7 @@ Post-quantum zero-knowledge signature schemes built on the Areion-256 one-way fu
 
 #### 4.2 FAEST-ASURA VOLE-in-the-Head Zero-Knowledge Signatures
 
-Post-quantum VOLE-in-the-Head signatures built on the 12-subround ASURA-256 tweakable block cipher relation `C = ASURA(K32, tweak16, M_pub)`, where `(tweak16, M_pub)` are derived from `PK.seed` via domain-separated `areion_asura_encrypt_otf`. Category 1 parameter sets (128s, 128f) expand the 16-byte secret key into 32 bytes via zero-gate `rot5` wire routing (`K32[0..15] = K16[0..15]`, `K32[16 + j] = K16[(j + 5) & 15]`) and authenticate all 384 S-boxes (352 witness bytes + 16 key bytes = 368 bytes) with QuickSilver over GF(2^128). Category 5 parameter sets (256s, 256f) commit the full 32-byte key (352 + 32 = 384 witness bytes) and authenticate all 384 S-boxes over the quadratic extension field GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + `0x87`). Signing recomputes canonical `C` directly from `(K, PK.seed)` via `areion_pq_extract_witness_asura256` without trusting the trailing 32 bytes of `sk`. Pass `opt_rand = NULL` for deterministic signing or a 16/32-byte random buffer for hedged signing. Verification functions return 1 if valid and 0 if invalid.
+Post-quantum VOLE-in-the-Head signatures built on the 12-subround ASURA-256 tweakable block cipher relation `C = ASURA(K32, tweak16, M_pub)`, where `(tweak16, M_pub)` are derived from `PK.seed` via domain-separated `areion_asura_encrypt_otf`. Category 1 parameter sets (128s, 128f) expand the 16-byte secret key into 32 bytes via zero-gate `rot5` wire routing (`K32[0..15] = K16[0..15]`, `K32[16 + j] = K16[(j + 5) & 15]`) and authenticate all 384 S-boxes (352 witness bytes + 16 key bytes = 368 bytes) with QuickSilver over GF(2^128). Category 5 parameter sets (256s, 256f) commit the full 32-byte key (352 + 32 = 384 witness bytes) and authenticate all 384 S-boxes over the irreducible quadratic extension field GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127) (alpha = x^127, Tr(x^127) = 1). Signing recomputes canonical `C` directly from `(K, PK.seed)` via `areion_pq_extract_witness_asura256` without trusting the trailing 32 bytes of `sk`, and derives the signature salt and GGM tree root seeds under per-profile KDF domain labels (`"FAEST-ASURA-128S-ROOT"`, `"FAEST-ASURA-128F-ROOT"`, `"FAEST-ASURA-256S-ROOT"`, `"FAEST-ASURA-256F-ROOT"`). Pass `opt_rand = NULL` for deterministic signing or a 16/32-byte random buffer for hedged signing. Verification functions return 1 if valid and 0 if invalid.
 
 | Function | C Prototype (`areion_pq.h`) | Seed / PK / SK | Signature | Security Category & Macro Alias |
 | :--- | :--- | :---: | :---: | :--- |
@@ -377,7 +377,7 @@ Standard SUPERCOP (`eBACS`) C99 `ref` wrappers (`api.h` + `sign.c` / `encrypt.c`
 | `supercop/crypto_aead/areion_tem2_siv512/ref/` | `crypto_aead` | `areion_pq_tem2_siv_{encrypt,decrypt}` | Key: 128 B / Nonce: 32 B / Tag: 32 B |
 | `supercop/crypto_aead/asura_siv256/ref/` | `crypto_aead` | `areion_pq_asura_siv_{encrypt,decrypt}` | Key: 64 B / Nonce: 32 B / Tag: 32 B |
 
-Each `supercop/crypto_sign/<scheme>/ref/api.h` defines `CRYPTO_SECRETKEYBYTES`, `CRYPTO_PUBLICKEYBYTES`, `CRYPTO_BYTES`, `CRYPTO_SEEDBYTES`, `CRYPTO_VERSION` (`"0.3.0"`), and the 6 SUPERCOP C99 entry points (`0` on success, `-1` on verification failure):
+Each `supercop/crypto_sign/<scheme>/ref/api.h` defines `CRYPTO_SECRETKEYBYTES`, `CRYPTO_PUBLICKEYBYTES`, `CRYPTO_BYTES`, `CRYPTO_SEEDBYTES`, `CRYPTO_VERSION` (`"0.4.0"`), and the 6 SUPERCOP C99 entry points (`0` on success, `-1` on verification failure):
 ```c
 int crypto_sign_seed_keypair(unsigned char *pk, unsigned char *sk, const unsigned char *seed);
 int crypto_sign_keypair(unsigned char *pk, unsigned char *sk);
@@ -386,7 +386,7 @@ int crypto_sign_verify(const unsigned char *sig, unsigned long long siglen, cons
 int crypto_sign(unsigned char *sm, unsigned long long *smlen, const unsigned char *m, unsigned long long mlen, const unsigned char *sk);
 int crypto_sign_open(unsigned char *m, unsigned long long *mlen, const unsigned char *sm, unsigned long long smlen, const unsigned char *pk);
 ```
-`supercop/crypto_aead/areion_tem2_siv512/ref/api.h` defines `CRYPTO_KEYBYTES` (`128`), `CRYPTO_NSECBYTES` (`0`), `CRYPTO_NPUBBYTES` (`32`), `CRYPTO_ABYTES` (`32`), `CRYPTO_NOOVERLAP` (`1`), `CRYPTO_VERSION` (`"0.3.0"`), and:
+`supercop/crypto_aead/areion_tem2_siv512/ref/api.h` defines `CRYPTO_KEYBYTES` (`128`), `CRYPTO_NSECBYTES` (`0`), `CRYPTO_NPUBBYTES` (`32`), `CRYPTO_ABYTES` (`32`), `CRYPTO_NOOVERLAP` (`1`), `CRYPTO_VERSION` (`"0.4.0"`), and:
 ```c
 int crypto_aead_encrypt(unsigned char *c, unsigned long long *clen, const unsigned char *m, unsigned long long mlen, const unsigned char *ad, unsigned long long adlen, const unsigned char *nsec, const unsigned char *npub, const unsigned char *k);
 int crypto_aead_decrypt(unsigned char *m, unsigned long long *mlen, unsigned char *nsec, const unsigned char *c, unsigned long long clen, const unsigned char *ad, unsigned long long adlen, const unsigned char *npub, const unsigned char *k);
@@ -408,7 +408,7 @@ Standalone PQClean-compatible C99 `clean` packages (`api.h`, `sign.c`, `Makefile
 | `pqclean/crypto_sign/slh-dsa-asura-128f/clean/` | `PQCLEAN_SLHDSAASURA128F_CLEAN` | `PQCLEAN_SLH_DSA_ASURA_128F_CLEAN` | `"SLH-DSA-ASURA-128f"` | 48 / 32 / 64 / 17,088 B |
 | `pqclean/crypto_sign/slh-dsa-asura-256f/clean/` | `PQCLEAN_SLHDSAASURA256F_CLEAN` | `PQCLEAN_SLH_DSA_ASURA_256F_CLEAN` | `"SLH-DSA-ASURA-256f"` | 96 / 64 / 128 / 49,856 B |
 
-Each `pqclean/crypto_sign/<scheme>/clean/api.h` exports both `<NS>_*` and `<ALT_NS>_*` macros (`_CRYPTO_SECRETKEYBYTES`, `_CRYPTO_PUBLICKEYBYTES`, `_CRYPTO_BYTES`, `_CRYPTO_SEEDBYTES`, `_CRYPTO_ALGNAME`, `_CRYPTO_VERSION` `"0.3.0"`) and 6 functions (`0` on success, `-1` on verification failure):
+Each `pqclean/crypto_sign/<scheme>/clean/api.h` exports both `<NS>_*` and `<ALT_NS>_*` macros (`_CRYPTO_SECRETKEYBYTES`, `_CRYPTO_PUBLICKEYBYTES`, `_CRYPTO_BYTES`, `_CRYPTO_SEEDBYTES`, `_CRYPTO_ALGNAME`, `_CRYPTO_VERSION` `"0.4.0"`) and 6 functions (`0` on success, `-1` on verification failure):
 ```c
 int <NS>_crypto_sign_seed_keypair(uint8_t *pk, uint8_t *sk, const uint8_t *seed);
 int <NS>_crypto_sign_keypair(uint8_t *pk, uint8_t *sk);

@@ -469,6 +469,23 @@ static inline void asura_wipe352(uint8_t w[352]) {
     areion_pq_secure_wipe(w, 352U);
 #endif
 }
+
+static AREION_PQ_NOINLINE int asura_verify_witness256_hw_body(
+    const uint8_t m[32], const uint8_t c[32],
+    const uint8_t key[32], const uint8_t tweak[16], const uint8_t w[352]) {
+    uint8_t c_exp[32];
+    uint8_t w_exp[352];
+    int ok;
+    areion_pq_dispatch_extract_witness_asura256(c_exp, w_exp, m, key, tweak);
+    ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
+               (uint32_t)areion_pq_ct_eq(w, w_exp, 352U));
+    areion_pq_secure_wipe(c_exp, sizeof(c_exp));
+    asura_wipe352(w_exp);
+#if !defined(__OPTIMIZE__)
+    (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
+#endif
+    return ok;
+}
 #endif
 
 int areion_pq_verify_witness_asura256(
@@ -476,17 +493,8 @@ int areion_pq_verify_witness_asura256(
     const uint8_t key[32], const uint8_t tweak[16], const uint8_t w[352]) {
 #if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
-        uint8_t c_exp[32];
-        uint8_t w_exp[352];
-        int ok;
-        areion_pq_dispatch_extract_witness_asura256(c_exp, w_exp, m, key, tweak);
-        ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
-                   (uint32_t)areion_pq_ct_eq(w, w_exp, 352U));
-        areion_pq_secure_wipe(c_exp, sizeof(c_exp));
-        asura_wipe352(w_exp);
-#if !defined(__OPTIMIZE__)
-        (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
-#endif
+        int ok = asura_verify_witness256_hw_body(m, c, key, tweak, w);
+        areion_pq_wipe_software_stack();
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
@@ -505,31 +513,37 @@ typedef struct {
     uint32_t l_ext;
     uint32_t tau;
     uint32_t depths[32];
+    const char *root_dom;
+    size_t root_dom_len;
 } asura_faest_params_t;
 
 static const asura_faest_params_t asura_faest_params_128s = {
     16U, 16U, 368U, 384U, 13U,
     { 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 8U,
-      0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U }
+      0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U },
+    "FAEST-ASURA-128S-ROOT", 21U
 };
 
 static const asura_faest_params_t asura_faest_params_128f = {
     16U, 16U, 368U, 384U, 16U,
     { 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U,
-      0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U }
+      0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U },
+    "FAEST-ASURA-128F-ROOT", 21U
 };
 
 static const asura_faest_params_t asura_faest_params_256s = {
     32U, 32U, 384U, 416U, 26U,
     { 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
       10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
-      8U, 8U, 0U, 0U, 0U, 0U, 0U, 0U }
+      8U, 8U, 0U, 0U, 0U, 0U, 0U, 0U },
+    "FAEST-ASURA-256S-ROOT", 21U
 };
 
 static const asura_faest_params_t asura_faest_params_256f = {
     32U, 32U, 384U, 416U, 32U,
     { 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U,
-      8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U }
+      8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U },
+    "FAEST-ASURA-256F-ROOT", 21U
 };
 
 static void asura_faest_derive_tm(uint8_t tweak16[16], uint8_t m_pub[32], const uint8_t p_seed[32]) {
@@ -994,7 +1008,7 @@ static AREION_PQ_NOINLINE void asura_faest_sign_core_impl(
     seed_iov[3].len = msg_len;
     areion_pq_kdf_expand_iov(
         seed_iov, 4U,
-        (const uint8_t *)"FAEST-ASURA-ROOT", 16U,
+        (const uint8_t *)p->root_dom, p->root_dom_len,
         root_buf, 32U + (size_t)p->tau * (size_t)p->lambda);
 
     memcpy(salt, &root_buf[0], 32U);
@@ -1657,7 +1671,7 @@ static inline void asura_slh_f256_rk(
     areion_pq_secure_wipe(enc, sizeof(enc));
 }
 
-void areion_pq_slh_f_asura128(
+static AREION_PQ_NOINLINE void asura_slh_f128_body(
     uint8_t out[16], const uint8_t pk_seed[16], const uint8_t adrs[32], const uint8_t m1[16]) {
     uint8_t pk_seed32[32], rk_pub[13][32];
     asura_pad_key128(pk_seed32, pk_seed);
@@ -1665,11 +1679,16 @@ void areion_pq_slh_f_asura128(
     asura_slh_f128_rk(out, pk_seed, (const uint8_t (*)[32])rk_pub, adrs, m1);
     areion_pq_secure_wipe(pk_seed32, sizeof(pk_seed32));
     areion_pq_secure_wipe(rk_pub, sizeof(rk_pub));
+}
+
+void areion_pq_slh_f_asura128(
+    uint8_t out[16], const uint8_t pk_seed[16], const uint8_t adrs[32], const uint8_t m1[16]) {
+    asura_slh_f128_body(out, pk_seed, adrs, m1);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
 }
 
-void areion_pq_slh_f_asura128x4(
+static AREION_PQ_NOINLINE void asura_slh_f128x4_body(
     uint8_t out[4][16], const uint8_t pk_seed[16],
     const uint8_t adrs[4][32], const uint8_t m1[4][16]) {
     uint8_t pk_seed32[32], rk_pub[13][32], tweaks4[4][16], in4[4][32], enc4[4][32];
@@ -1693,21 +1712,32 @@ void areion_pq_slh_f_asura128x4(
     areion_pq_secure_wipe(rk_pub, sizeof(rk_pub));
     areion_pq_secure_wipe(in4, sizeof(in4));
     areion_pq_secure_wipe(enc4, sizeof(enc4));
+}
+
+void areion_pq_slh_f_asura128x4(
+    uint8_t out[4][16], const uint8_t pk_seed[16],
+    const uint8_t adrs[4][32], const uint8_t m1[4][16]) {
+    asura_slh_f128x4_body(out, pk_seed, adrs, m1);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
 }
 
-void areion_pq_slh_f_asura256(
+static AREION_PQ_NOINLINE void asura_slh_f256_body(
     uint8_t out[32], const uint8_t pk_seed[32], const uint8_t adrs[32], const uint8_t m1[32]) {
     uint8_t rk_pub[13][32];
     areion_asura_expand_key(rk_pub, pk_seed);
     asura_slh_f256_rk(out, (const uint8_t (*)[32])rk_pub, adrs, m1);
     areion_pq_secure_wipe(rk_pub, sizeof(rk_pub));
+}
+
+void areion_pq_slh_f_asura256(
+    uint8_t out[32], const uint8_t pk_seed[32], const uint8_t adrs[32], const uint8_t m1[32]) {
+    asura_slh_f256_body(out, pk_seed, adrs, m1);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
 }
 
-void areion_pq_slh_f_asura256x4(
+static AREION_PQ_NOINLINE void asura_slh_f256x4_body(
     uint8_t out[4][32], const uint8_t pk_seed[32],
     const uint8_t adrs[4][32], const uint8_t m1[4][32]) {
     uint8_t rk_pub[13][32], tweaks4[4][16], enc4[4][32];
@@ -1725,6 +1755,12 @@ void areion_pq_slh_f_asura256x4(
 
     areion_pq_secure_wipe(rk_pub, sizeof(rk_pub));
     areion_pq_secure_wipe(enc4, sizeof(enc4));
+}
+
+void areion_pq_slh_f_asura256x4(
+    uint8_t out[4][32], const uint8_t pk_seed[32],
+    const uint8_t adrs[4][32], const uint8_t m1[4][32]) {
+    asura_slh_f256x4_body(out, pk_seed, adrs, m1);
     areion_pq_wipe_software_stack();
     areion_pq_clobber_scratch_gprs();
 }

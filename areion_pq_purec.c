@@ -703,11 +703,12 @@ void areion_pq_gf128_polymac(
     areion_pq_clobber_scratch_gprs();
 }
 
+/* Karatsuba product in GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127), Tr(x^127) = 1. */
 static AREION_PQ_NOINLINE void pq_gf256_field_mul_body(
     uint8_t out[32], const uint8_t a[32], const uint8_t b[32]) {
     static const uint8_t alpha[16] = {
-        0x87U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U
     };
     uint8_t sc[10][16];
 
@@ -867,6 +868,24 @@ static inline void pq_wipe288(uint8_t w[288]) {
     areion_pq_secure_wipe(w, 288U);
 #endif
 }
+
+static AREION_PQ_NOINLINE int pq_verify_witness256_hw_body(
+    const uint8_t m[32], const uint8_t c[32],
+    const uint8_t k1[32], const uint8_t k2[32],
+    const uint8_t w[288], const uint8_t rc[10][16]) {
+    uint8_t c_exp[32];
+    uint8_t w_exp[288];
+    int ok;
+    areion_pq_dispatch_extract_witness256(c_exp, w_exp, m, k1, k2, rc);
+    ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
+               (uint32_t)areion_pq_ct_eq(w, w_exp, 288U));
+    areion_pq_secure_wipe(c_exp, sizeof(c_exp));
+    pq_wipe288(w_exp);
+#if !defined(__OPTIMIZE__)
+    (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
+#endif
+    return ok;
+}
 #endif
 
 static int pq_verify_witness256_internal(
@@ -876,16 +895,8 @@ static int pq_verify_witness256_internal(
     int ok;
 #if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
-        uint8_t c_exp[32];
-        uint8_t w_exp[288];
-        areion_pq_dispatch_extract_witness256(c_exp, w_exp, m, k1, k2, rc);
-        ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
-                   (uint32_t)areion_pq_ct_eq(w, w_exp, 288U));
-        areion_pq_secure_wipe(c_exp, sizeof(c_exp));
-        pq_wipe288(w_exp);
-#if !defined(__OPTIMIZE__)
-        (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
-#endif
+        ok = pq_verify_witness256_hw_body(m, c, k1, k2, w, rc);
+        areion_pq_wipe_software_stack();
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
@@ -917,16 +928,24 @@ static AREION_PQ_NOINLINE void pq_extract_witness_em2_256_purec_body(
     areion_pq_secure_wipe(k12, sizeof(k12));
 }
 
+#if AREION_PQ_HAS_HW_WITNESS
+static AREION_PQ_NOINLINE void pq_extract_witness_em2_256_hw_body(
+    uint8_t c[32], uint8_t w[576], const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32]) {
+    uint8_t u_p1[32], k12[32];
+    pq_xor32(k12, k1, k2);
+    areion_pq_dispatch_extract_witness256(u_p1, &w[0], m, k1, pq_zero32, areion_pq_rc_p1);
+    areion_pq_dispatch_extract_witness256(c, &w[288], u_p1, k2, k12, areion_pq_rc_p2);
+    areion_pq_secure_wipe(u_p1, sizeof(u_p1));
+    areion_pq_secure_wipe(k12, sizeof(k12));
+}
+#endif
+
 void areion_pq_extract_witness_em2_256(
     uint8_t c[32], uint8_t w[576], const uint8_t m[32], const uint8_t k1[32], const uint8_t k2[32]) {
 #if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
-        uint8_t u_p1[32], k12[32];
-        pq_xor32(k12, k1, k2);
-        areion_pq_dispatch_extract_witness256(u_p1, &w[0], m, k1, pq_zero32, areion_pq_rc_p1);
-        areion_pq_dispatch_extract_witness256(c, &w[288], u_p1, k2, k12, areion_pq_rc_p2);
-        areion_pq_secure_wipe(u_p1, sizeof(u_p1));
-        areion_pq_secure_wipe(k12, sizeof(k12));
+        pq_extract_witness_em2_256_hw_body(c, w, m, k1, k2);
+        areion_pq_wipe_software_stack();
         areion_pq_clobber_scratch_gprs();
         return;
     }
@@ -982,30 +1001,40 @@ static AREION_PQ_NOINLINE int pq_verify_witness_em2_256_purec_body(
     return (int)((uint32_t)ok1 & (uint32_t)ok2);
 }
 
+#if AREION_PQ_HAS_HW_WITNESS
+static AREION_PQ_NOINLINE int pq_verify_witness_em2_256_hw_body(
+    const uint8_t m[32], const uint8_t c[32], const uint8_t k1[32], const uint8_t k2[32], const uint8_t w[576]) {
+    uint8_t u_p1[32], c_exp[32], k12[32];
+    uint8_t w1_exp[288], w2_exp[288];
+    int ok;
+
+    pq_xor32(k12, k1, k2);
+    areion_pq_dispatch_extract_witness256(u_p1, w1_exp, m, k1, pq_zero32, areion_pq_rc_p1);
+    areion_pq_dispatch_extract_witness256(c_exp, w2_exp, u_p1, k2, k12, areion_pq_rc_p2);
+
+    ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
+               (uint32_t)areion_pq_ct_eq(&w[0], w1_exp, 288U) &
+               (uint32_t)areion_pq_ct_eq(&w[288], w2_exp, 288U));
+
+    areion_pq_secure_wipe(u_p1, sizeof(u_p1));
+    areion_pq_secure_wipe(c_exp, sizeof(c_exp));
+    areion_pq_secure_wipe(k12, sizeof(k12));
+    pq_wipe288(w1_exp);
+    pq_wipe288(w2_exp);
+#if !defined(__OPTIMIZE__)
+    (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
+#endif
+    return ok;
+}
+#endif
+
 int areion_pq_verify_witness_em2_256(
     const uint8_t m[32], const uint8_t c[32], const uint8_t k1[32], const uint8_t k2[32], const uint8_t w[576]) {
     int ok;
 #if AREION_PQ_HAS_HW_WITNESS
     if (areion_pq_has_hw_extract_witness256()) {
-        uint8_t u_p1[32], c_exp[32], k12[32];
-        uint8_t w1_exp[288], w2_exp[288];
-
-        pq_xor32(k12, k1, k2);
-        areion_pq_dispatch_extract_witness256(u_p1, w1_exp, m, k1, pq_zero32, areion_pq_rc_p1);
-        areion_pq_dispatch_extract_witness256(c_exp, w2_exp, u_p1, k2, k12, areion_pq_rc_p2);
-
-        ok = (int)((uint32_t)areion_pq_ct_eq(c, c_exp, 32U) &
-                   (uint32_t)areion_pq_ct_eq(&w[0], w1_exp, 288U) &
-                   (uint32_t)areion_pq_ct_eq(&w[288], w2_exp, 288U));
-
-        areion_pq_secure_wipe(u_p1, sizeof(u_p1));
-        areion_pq_secure_wipe(c_exp, sizeof(c_exp));
-        areion_pq_secure_wipe(k12, sizeof(k12));
-        pq_wipe288(w1_exp);
-        pq_wipe288(w2_exp);
-#if !defined(__OPTIMIZE__)
-        (void)areion_pq_ct_eq(c_exp, c_exp, sizeof(c_exp));
-#endif
+        ok = pq_verify_witness_em2_256_hw_body(m, c, k1, k2, w);
+        areion_pq_wipe_software_stack();
         areion_pq_clobber_scratch_gprs();
         return ok;
     }
@@ -3112,20 +3141,24 @@ typedef struct {
     uint32_t depths[32];
     int is_em2;
     size_t sig_size;
+    const char *root_dom;
+    size_t root_dom_len;
 } pq_faest_params_t;
 
 static const pq_faest_params_t pq_faest_params_128s = {
     16U, 16U, 304U, 320U, 13U,
     { 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 8U,
       0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U },
-    0, AREION_PQ_FAEST128S_SIG_SIZE
+    0, AREION_PQ_FAEST128S_SIG_SIZE,
+    "FAEST-AREION-128S-ROOT", 22U
 };
 
 static const pq_faest_params_t pq_faest_params_128f = {
     16U, 16U, 304U, 320U, 16U,
     { 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U,
       0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U },
-    0, AREION_PQ_FAEST128F_SIG_SIZE
+    0, AREION_PQ_FAEST128F_SIG_SIZE,
+    "FAEST-AREION-128F-ROOT", 22U
 };
 
 static const pq_faest_params_t pq_faest_params_256s = {
@@ -3133,14 +3166,16 @@ static const pq_faest_params_t pq_faest_params_256s = {
     { 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
       10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
       8U, 8U, 0U, 0U, 0U, 0U, 0U, 0U },
-    0, AREION_PQ_FAEST256S_SIG_SIZE
+    0, AREION_PQ_FAEST256S_SIG_SIZE,
+    "FAEST-AREION-256S-ROOT", 22U
 };
 
 static const pq_faest_params_t pq_faest_params_256f = {
     32U, 32U, 320U, 352U, 32U,
     { 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U,
       8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U },
-    0, AREION_PQ_FAEST256F_SIG_SIZE
+    0, AREION_PQ_FAEST256F_SIG_SIZE,
+    "FAEST-AREION-256F-ROOT", 22U
 };
 
 static const pq_faest_params_t pq_faest_params_em2_256s = {
@@ -3148,14 +3183,16 @@ static const pq_faest_params_t pq_faest_params_em2_256s = {
     { 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
       10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U, 10U,
       8U, 8U, 0U, 0U, 0U, 0U, 0U, 0U },
-    1, AREION_PQ_FAEST_EM2_256S_SIG_SIZE
+    1, AREION_PQ_FAEST_EM2_256S_SIG_SIZE,
+    "FAEST-AREION-EM2-256S-ROOT", 26U
 };
 
 static const pq_faest_params_t pq_faest_params_em2_256f = {
     32U, 32U, 608U, 640U, 32U,
     { 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U,
       8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U },
-    1, AREION_PQ_FAEST_EM2_256F_SIG_SIZE
+    1, AREION_PQ_FAEST_EM2_256F_SIG_SIZE,
+    "FAEST-AREION-EM2-256F-ROOT", 26U
 };
 
 static void pq_faest_derive_tm(uint8_t t[32], uint8_t m[32], const uint8_t p_seed[32]) {
@@ -3719,6 +3756,7 @@ AREION_PQ_NOINLINE void areion_pq_qs_eval_sbox_gate(
 
 #define pq_qs_eval_sbox_gate areion_pq_qs_eval_sbox_gate
 
+/* Evaluates degree-2 bilinear constraint over GF(2^256) = GF(2^128)[Y] / (Y^2 + Y + x^127), Tr(x^127) = 1. */
 static void pq_qs_eval_bilinear_constraint256(
     pq_qs_gate256_scratch_t *sc,
     const pq_qs_byte_wire_t *a0, const pq_qs_byte_wire_t *a1,
@@ -3727,8 +3765,8 @@ static void pq_qs_eval_bilinear_constraint256(
     int is_verifier, const uint8_t delta[32], const uint8_t chi[32],
     uint8_t a1_acc[32], uint8_t a0_or_bv_acc[32]) {
     static const uint8_t alpha[16] = {
-        0x87U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
-        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+        0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x80U
     };
     const pq_qs_byte_wire_t *sum_a = &sc->sum_a;
     const pq_qs_byte_wire_t *sum_b = &sc->sum_b;
@@ -4283,7 +4321,7 @@ static AREION_PQ_NOINLINE void pq_faest_sign_core_impl(
     seed_iov[3].len = msg_len;
     pq_kdf_expand_iov(
         seed_iov, 4U,
-        (const uint8_t *)"FAEST-AREION-ROOT", 17U,
+        (const uint8_t *)p->root_dom, p->root_dom_len,
         root_buf, 32U + (size_t)p->tau * (size_t)p->lambda);
 
     memcpy(salt, &root_buf[0], 32U);
