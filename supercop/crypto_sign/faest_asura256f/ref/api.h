@@ -12,7 +12,7 @@
 #define CRYPTO_PUBLICKEYBYTES 64
 #define CRYPTO_BYTES          22560
 #define CRYPTO_SEEDBYTES      64
-#define CRYPTO_VERSION        "0.4.0"
+#define CRYPTO_VERSION        "0.4.1"
 
 int crypto_sign_seed_keypair(
     unsigned char *pk,
